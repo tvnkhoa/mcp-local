@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 
 import Database from "better-sqlite3";
 
@@ -14,6 +14,21 @@ import { GraphStore } from "./graphStore.js";
 import { MAX_PENDING, MAX_WORKERS, VectorSearchWorkerClient, type VectorSearchOutcome, type VectorWorkerLike } from "./vectorSearchWorkerClient.js";
 import { createSearchHandler, type VectorSearchMessage, type VectorSearchRequest } from "./vectorSearchWorker.js";
 import { batchUpsertSymbolVectors, initVectorStore } from "./vectorStore.js";
+
+/**
+ * Holds the event loop open while a test awaits unref'd budget timers. Row 12: each test cleared its interval only on
+ * success, so a timing assertion that failed under load leaked it and the file never exited (test:unit hung silently).
+ */
+const held = new Set<NodeJS.Timeout>();
+function hold(): NodeJS.Timeout {
+  const i = setInterval(() => {}, 1_000);
+  held.add(i);
+  return i;
+}
+afterEach(() => {
+  for (const i of held) clearInterval(i);
+  held.clear();
+});
 
 type SearchReq = Extract<VectorSearchRequest, { kind: "search" }>;
 type Answer = (req: SearchReq, reply: (m: VectorSearchMessage) => void, self: FakeWorker) => void;
@@ -69,7 +84,7 @@ test("a late answer resolves `budget` at the budget, without waiting for the wor
   const t0 = performance.now();
   // The budget timer is unref'd (it must never keep a server alive on its own); the server's transport keeps its loop
   // alive, here nothing would, so hold the loop open while waiting.
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const late = await c.search("r", "slow", 5, 50);
   clearInterval(keepAlive);
   assert.deepEqual(late, { skipped: "budget" });
@@ -127,7 +142,7 @@ test("lanes: a search posted while the worker scans another one is answered by a
     if (req.repoId === "big") held.push(send);
     else setImmediate(send);
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const slow = c.search("big", "fn_7_1", 5, 5_000);
   const t0 = performance.now();
   assert.deepEqual(await c.search("small", "smallBeta", 5, 5_000), { rows: [{ symbolId: "smallBeta", distance: 0.1 }] });
@@ -154,7 +169,7 @@ test("memo: a known query never reaches a worker; a late answer is memoized; an 
     else setImmediate(send);
   });
   const searches = () => spawned.reduce((n, w) => n + w.posted.filter((r) => r.kind === "search").length, 0);
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   assert.deepEqual(await c.search("r", "foo", 5, 1_000), { rows: [{ symbolId: "foo", distance: 0.2 }] });
   assert.deepEqual(await c.search("r", "foo", 5, 1_000), { rows: [{ symbolId: "foo", distance: 0.2 }] });
   assert.equal(searches(), 1, "the repeat is answered from the memo");
@@ -198,7 +213,7 @@ test("lanes: a worker that dies fails only its own waiters; the other lane answe
     else if (req.text === "hold") releaseOther = () => reply({ kind: "result", id: req.id, rows: [], ms: 1 });
     else setImmediate(() => reply({ kind: "result", id: req.id, rows: [], ms: 1 }));
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const held = c.search("r", "hold", 5, 5_000);
   assert.deepEqual(await c.search("r", "die", 5, 5_000), { skipped: "worker-error" });
   assert.equal(c.workerCount, 1, "the dead lane is gone, the busy one stays");
@@ -243,7 +258,7 @@ test("lane cap: a scan past laneCapMs retires its lane — waiters settled, work
       return w as unknown as VectorWorkerLike;
     }
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const t0 = performance.now();
   assert.deepEqual(await c.search("r", "stuck-a", 5, 20), { skipped: "budget" }, "the caller gives up at its budget");
   void c.search("r", "stuck-b", 5, 20);
@@ -316,7 +331,7 @@ test("join: an identical search while one is in flight joins it — one scan, bo
     held.push(() => reply({ kind: "result", id: req.id, rows: [{ symbolId: req.text, distance: 0.3 }], ms: 1 }));
   });
   const searches = () => spawned.flatMap((w) => w.posted.filter((r) => r.kind === "search"));
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const first = c.search("big", "slow", 5, 5_000);
   // The caller that retries after its budget: joins, with a budget of its own.
   assert.deepEqual(await c.search("big", "slow", 5, 20), { skipped: "budget" }, "a joiner is released at its own budget");
@@ -348,7 +363,7 @@ test("join: a dying lane fails its joiners too", async () => {
   const { c } = client((_req, _reply, self) => {
     kill = () => void self.terminate();
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   const a = c.search("r", "q", 5, 5_000);
   const b = c.search("r", "q", 5, 5_000);
   (kill as unknown as () => void)();
@@ -497,7 +512,7 @@ test("lane cap: retiring workers count — while live + retiring >= 2 x MAX_WORK
       return w as unknown as VectorWorkerLike;
     }
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   t.after(() => clearInterval(keepAlive));
   const outs: VectorSearchOutcome[] = [];
   for (let i = 0; i < 4; i++) {
@@ -508,9 +523,9 @@ test("lane cap: retiring workers count — while live + retiring >= 2 x MAX_WORK
   assert.equal(spawned.length, 2 * MAX_WORKERS, "live + retiring never exceeds 2 x MAX_WORKERS");
   assert.equal(c.workerCount, 0, "every live lane was retired");
   assert.equal(c.retiringCount, 2 * MAX_WORKERS);
-  const t0 = performance.now();
-  assert.deepEqual(await c.search("r", "one-more", 5, 1_000), { skipped: "worker-error" }, "no lane to take it and no room to spawn one");
-  assert.ok(performance.now() - t0 < 25, "answered at once, not at the cap");
+  // Answered at once (before the next macrotask), not at a cap or a budget: no clock, so load cannot flake it.
+  const first = await Promise.race([c.search("r", "one-more", 5, 1_000), new Promise<"later">((r) => setImmediate(() => r("later")))]);
+  assert.deepEqual(first, { skipped: "worker-error" }, "no lane to take it and no room to spawn one: answered at once");
   assert.equal(spawned.length, 2 * MAX_WORKERS, "nothing spawned");
   // The retired threads finish their statements and exit: room again.
   for (const done of exits.splice(0)) done();
@@ -540,7 +555,7 @@ test("lane cap: a result arriving from a retired lane is ignored and not memoize
       return w as unknown as VectorWorkerLike;
     }
   });
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   t.after(() => clearInterval(keepAlive));
   assert.deepEqual(await c.search("r", "slow", 5, 1_000), { skipped: "worker-error" });
   assert.equal(c.retiredCount, 1);
@@ -562,7 +577,7 @@ test("join: a queued request that the lane has moved to (no longer liable to exp
     held.set(req.text, () => reply({ kind: "result", id: req.id, rows: [{ symbolId: req.text, distance: 0 }], ms: 1 }));
   });
   const searches = (text: string) => spawned.flatMap((w) => w.posted.filter((r) => r.kind === "search" && r.text === text)).length;
-  const keepAlive = setInterval(() => {}, 1_000);
+  const keepAlive = hold();
   t.after(() => clearInterval(keepAlive));
   t.after(() => c.dispose());
   const a = c.search("r", "a", 5, 5_000);
