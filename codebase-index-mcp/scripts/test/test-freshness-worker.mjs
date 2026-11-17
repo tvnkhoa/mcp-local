@@ -193,11 +193,15 @@ try {
   // search took the other lane and waited out its budget (2335 ms, a red at base 9b3867f too). The production case
   // this must not hide — searching while an earlier padded scan runs — is asserted under KNN_DELAY: "(a) in flight".
   for (const [repoId, query] of [[smallRepo, "smallAlpha"], [bigRepo, "fn_1_1"]]) {
-    for (let i = 0; i < 240; i++) {
-      const r = await call("search_symbols", { repoId, query, strategy: "name", limit: 5 });
-      if ((!r.body?.freshness || r.body.freshness.state === "fresh") && !r.body?.paddingSkipped) break;
-      await sleep(250);
+    // Row 12: a loop that ran out of tries ended silently and the window then measured an unsettled server.
+    let last = null;
+    let settled = false;
+    for (let i = 0; i < 240 && !settled; i++) {
+      last = await call("search_symbols", { repoId, query, strategy: "name", limit: 5 });
+      settled = (!last.body?.freshness || last.body.freshness.state === "fresh") && !last.body?.paddingSkipped;
+      if (!settled) await sleep(250);
     }
+    assert(settled, `settle ${repoId}: fresh and padding landed within 240 tries`, JSON.stringify({ freshness: last?.body?.freshness, paddingSkipped: last?.body?.paddingSkipped }).slice(0, 300));
   }
 
   // (a) Dirty DIRTY_FILES files of big.

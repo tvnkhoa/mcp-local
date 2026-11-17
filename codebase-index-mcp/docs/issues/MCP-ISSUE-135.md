@@ -119,6 +119,22 @@ memoized for the next identical query. The cap stops a pathological scan. Unit t
 (lane cap retires and terminates; the cap bounds one scan, not a lane's queue; expired is not memoized; only a queued
 request carries a deadline; memo copies).
 
+### Follow-up: row 4 review (17 Nov, row 12, branch `wt/knn-followups`)
+
+- **Retiring workers count.** A retired lane is terminated but stays a live thread until its synchronous statement
+  returns. A statement longer than the cap, with a caller retrying every ~2 s, spawned a fresh lane pair each time.
+  Lanes are now added only while live + retiring < 2 x `MAX_WORKERS`; a search that finds no live lane then answers
+  `skipped: "worker-error"` at once. A retired thread leaves the count on its exit (or when `terminate()` settles).
+- **A started queued request is joinable.** `mayExpire` was fixed at post time, so a retry of a queued query the lane had
+  since started scanning did not join it and scanned it again on the other lane. It is cleared when the lane moves to
+  that request, if its deadline is still ahead (the worker checked the deadline before posting the answer that moved
+  the lane, so a deadline still ahead now was ahead when the worker checked).
+- **Warm closes what it opened.** A sqlite-vec load that threw left the new connection open and unreferenced; the
+  connection is closed on that failure (warm and search alike).
+- **Tests.** Unit, red before / green after: retiring bound, join after the lane moved, warm close on a throwing load;
+  plus a retired lane's late answer is ignored and not memoized. `test:freshness-worker`'s settle loop now asserts it
+  settled instead of ending silently after 240 tries.
+
 - **Workaround used (before the fix):** no `query_graph` on the live server; the question was answered from scratch DBs
   indexed by a private server process.
 - **Enhancement proposal:** done (the runner). Follow-up: measure the fixed-shape paths above on wec.be and move any

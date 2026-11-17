@@ -53,13 +53,27 @@ export function createSearchHandler(deps: {
   let db: Database.Database | null = null;
   let openPath = "";
   let vecLoaded = false;
+  const closeDb = (): void => {
+    const d = db;
+    db = null;
+    openPath = "";
+    vecLoaded = false;
+    d?.close();
+  };
   const connection = (dbPath: string): Database.Database => {
     if (db && openPath === dbPath) return db;
-    db?.close();
-    db = deps.open(dbPath);
+    closeDb();
+    const conn = deps.open(dbPath);
+    // Row 12: a load that throws closes the connection it opened — it was dropped unclosed (a leaked handle per warm).
+    try {
+      vecLoaded = deps.loadVec(conn);
+    } catch (e) {
+      conn.close();
+      throw e;
+    }
+    db = conn;
     openPath = dbPath;
-    vecLoaded = deps.loadVec(db);
-    return db;
+    return conn;
   };
   return {
     answer: (req) => {
@@ -79,14 +93,10 @@ export function createSearchHandler(deps: {
         connection(dbPath);
       } catch {
         // The lane's first search opens it again and reports the failure to its caller.
-        db = null;
-        openPath = "";
+        closeDb();
       }
     },
-    close: () => {
-      db?.close();
-      db = null;
-    }
+    close: closeDb
   };
 }
 

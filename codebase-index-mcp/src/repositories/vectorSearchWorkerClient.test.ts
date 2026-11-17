@@ -11,7 +11,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 
 import { GraphStore } from "./graphStore.js";
-import { MAX_PENDING, MAX_WORKERS, VectorSearchWorkerClient, type VectorWorkerLike } from "./vectorSearchWorkerClient.js";
+import { MAX_PENDING, MAX_WORKERS, VectorSearchWorkerClient, type VectorSearchOutcome, type VectorWorkerLike } from "./vectorSearchWorkerClient.js";
 import { createSearchHandler, type VectorSearchMessage, type VectorSearchRequest } from "./vectorSearchWorker.js";
 import { batchUpsertSymbolVectors, initVectorStore } from "./vectorStore.js";
 
@@ -472,6 +472,134 @@ test("sqlite-vec load failure in the worker: every search is an error, reported 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Row 12 (1): a terminated worker still finishing its synchronous statement is a live thread. Retries every ~2 s
+// against a statement longer than the cap spawned a fresh pair each time, without bound.
+test("lane cap: retiring workers count — while live + retiring >= 2 x MAX_WORKERS nothing is spawned and a search answers worker-error", async (t) => {
+  const spawned: FakeWorker[] = [];
+  const exits: (() => void)[] = [];
+  const c = new VectorSearchWorkerClient("db.sqlite", {
+    laneCapMs: 30,
+    spawn: () => {
+      const w = new FakeWorker(() => {
+        /* stuck in one statement */
+      });
+      // terminate() only resolves once the statement in hand returns: the thread lives on until then.
+      w.terminate = () =>
+        new Promise<number>((resolve) => {
+          exits.push(() => {
+            w.emit("exit", 1);
+            resolve(1);
+          });
+        });
+      spawned.push(w);
+      return w as unknown as VectorWorkerLike;
+    }
+  });
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
+  const outs: VectorSearchOutcome[] = [];
+  for (let i = 0; i < 4; i++) {
+    outs.push(await c.search("r", `stuck-${String(i)}`, 5, 1_000));
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.deepEqual(outs, outs.map(() => ({ skipped: "worker-error" })), "each stuck scan was retired at the cap");
+  assert.equal(spawned.length, 2 * MAX_WORKERS, "live + retiring never exceeds 2 x MAX_WORKERS");
+  assert.equal(c.workerCount, 0, "every live lane was retired");
+  assert.equal(c.retiringCount, 2 * MAX_WORKERS);
+  const t0 = performance.now();
+  assert.deepEqual(await c.search("r", "one-more", 5, 1_000), { skipped: "worker-error" }, "no lane to take it and no room to spawn one");
+  assert.ok(performance.now() - t0 < 25, "answered at once, not at the cap");
+  assert.equal(spawned.length, 2 * MAX_WORKERS, "nothing spawned");
+  // The retired threads finish their statements and exit: room again.
+  for (const done of exits.splice(0)) done();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(c.retiringCount, 0);
+  void c.search("r", "after", 5, 1_000);
+  assert.equal(spawned.length, 3 * MAX_WORKERS, "fresh lanes once the retired threads are gone");
+  const disposed = c.dispose(); // terminates synchronously; the fake threads exit when released
+  for (const done of exits.splice(0)) done();
+  await disposed;
+});
+
+// Row 12 (4): a retired lane's late answer reaches nobody and is not memoized — its waiters were already failed.
+test("lane cap: a result arriving from a retired lane is ignored and not memoized", async (t) => {
+  const replies: (() => void)[] = [];
+  const spawned: FakeWorker[] = [];
+  const c = new VectorSearchWorkerClient("db.sqlite", {
+    laneCapMs: 30,
+    spawn: () => {
+      const w = new FakeWorker((req, reply) => {
+        const send = () => reply({ kind: "result", id: req.id, rows: [{ symbolId: req.text, distance: 0 }], ms: 1 });
+        if (req.text === "slow") replies.push(send);
+        else setImmediate(send);
+      });
+      w.terminate = () => Promise.resolve(1); // the thread lives on long enough to post its answer
+      spawned.push(w);
+      return w as unknown as VectorWorkerLike;
+    }
+  });
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
+  assert.deepEqual(await c.search("r", "slow", 5, 1_000), { skipped: "worker-error" });
+  assert.equal(c.retiredCount, 1);
+  replies.shift()!();
+  assert.equal(c.pendingCount, 0);
+  const searchesOf = () => spawned.flatMap((w) => w.posted.filter((r) => r.kind === "search" && r.text === "slow")).length;
+  const before = searchesOf();
+  await c.search("r", "slow-other", 5, 1_000);
+  void c.search("r", "slow", 5, 1_000);
+  assert.equal(searchesOf(), before + 1, "the retired lane's answer was not memoized: the query is scanned again");
+  await c.dispose();
+});
+
+// Row 12 (2): mayExpire was fixed at post time, so a retry of a queued request that had since STARTED scanning did not
+// join it and scanned the same query again on the other lane.
+test("join: a queued request that the lane has moved to (no longer liable to expire) is joined by a retry", async (t) => {
+  const held = new Map<string, () => void>();
+  const { c, spawned } = client((req, reply) => {
+    held.set(req.text, () => reply({ kind: "result", id: req.id, rows: [{ symbolId: req.text, distance: 0 }], ms: 1 }));
+  });
+  const searches = (text: string) => spawned.flatMap((w) => w.posted.filter((r) => r.kind === "search" && r.text === text)).length;
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
+  t.after(() => c.dispose());
+  const a = c.search("r", "a", 5, 5_000);
+  const b = c.search("r", "b", 5, 5_000);
+  const queued = c.search("r", "q", 5, 5_000);
+  // Still queued: a retry does not join (it may be dropped unscanned at its deadline).
+  held.get("a")!();
+  await a;
+  // The lane moved to q: it is being scanned now, so a retry joins it.
+  const retry = c.search("r", "q", 5, 5_000);
+  assert.equal(searches("q"), 1, "the retry joined the scan in flight");
+  held.get("q")!();
+  assert.deepEqual(await Promise.all([queued, retry]), [{ rows: [{ symbolId: "q", distance: 0 }] }, { rows: [{ symbolId: "q", distance: 0 }] }]);
+  held.get("b")!();
+  await b;
+});
+
+// Row 12 (3): a warm whose sqlite-vec load threw dropped the connection without closing it.
+test("warm: a connection whose sqlite-vec load throws is closed, and the next search opens again", () => {
+  let opened = 0;
+  let closed = 0;
+  const h = createSearchHandler({
+    open: () => {
+      opened++;
+      return { close: () => void closed++ } as unknown as Database.Database;
+    },
+    loadVec: () => {
+      throw new Error("vec0 load failed");
+    }
+  });
+  assert.doesNotThrow(() => h.warm("p"));
+  assert.deepEqual([opened, closed], [1, 1], "the half-open connection was closed");
+  const out = h.answer({ kind: "search", id: 1, dbPath: "p", repoId: "r", text: "t", k: 1 });
+  assert.match(out.kind === "error" ? out.message : "", /vec0 load failed/);
+  assert.deepEqual([opened, closed], [2, 2], "the search opened again and closed its failed connection too");
+  h.close();
+  assert.equal(closed, 2, "close() has nothing left to close");
 });
 
 test("the worker file sits beside the client (the spawner's `new URL('./vectorSearchWorker.js')`)", () => {

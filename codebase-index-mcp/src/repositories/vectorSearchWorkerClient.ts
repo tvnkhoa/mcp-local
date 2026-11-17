@@ -13,7 +13,9 @@
  * - **Lane cap (MCP-ISSUE-135).** A scan cannot be interrupted, so a lane whose current scan outlives
  *   {@link DEFAULT_LANE_CAP_MS} is retired: dropped from the lanes at once (the next search gets a fresh worker), its
  *   waiters settled `worker-error`, and the worker terminated — it stops at the end of the statement in hand instead
- *   of running the rest of the scan's widening rounds and its queue.
+ *   of running the rest of the scan's widening rounds and its queue. Until it does, it is a live thread: lanes are
+ *   only added while live + retiring < 2 x {@link MAX_WORKERS}, and a search finding no live lane then answers
+ *   `worker-error` (row 12) — retries against a statement longer than the cap no longer grow threads without bound.
  * - **Memo (MCP-ISSUE-136).** Answers are memoized HERE, on the server thread, keyed like vectorStore's own memo
  *   (repo, k, text) and bounded by {@link MEMO_MAX}: a memoized query never reaches a worker, whichever lane scanned
  *   it. `invalidate()` clears it, and an answer to a request posted before the last invalidation is not stored.
@@ -78,8 +80,13 @@ type Pending = Waiter & {
   worker: VectorWorkerLike;
   key: string;
   generation: number;
-  /** Posted with a deadline (queued behind another scan): it may be dropped unscanned, so nobody joins it. */
+  /**
+   * Posted with a deadline (queued behind another scan) and not yet started: it may be dropped unscanned, so nobody
+   * joins it. Cleared when its lane moves to it inside the deadline (row 12).
+   */
   mayExpire: boolean;
+  /** Epoch ms the worker drops it at, if it was queued; undefined for a lane's first request. */
+  deadline: number | undefined;
   /** Later identical searches that joined this request instead of scanning again on another lane. */
   joiners: Waiter[];
 };
@@ -116,6 +123,8 @@ export class VectorSearchWorkerClient {
   /** Per lane: fires when the scan in hand has run {@link DEFAULT_LANE_CAP_MS}. Armed whenever a lane starts a request. */
   private readonly laneTimers = new Map<VectorWorkerLike, NodeJS.Timeout>();
   private retired = 0;
+  /** Retired by the lane cap, terminated, but still finishing the statement in hand (row 12): live threads. */
+  private readonly retiring = new Set<VectorWorkerLike>();
   private disposed = false;
 
   constructor(
@@ -126,6 +135,11 @@ export class VectorSearchWorkerClient {
   /** Lanes retired by the lane cap since construction. */
   get retiredCount(): number {
     return this.retired;
+  }
+
+  /** Retired lanes whose thread has not exited yet. */
+  get retiringCount(): number {
+    return this.retiring.size;
   }
 
   /**
@@ -159,18 +173,20 @@ export class VectorSearchWorkerClient {
     }
     if (this.pending.size >= MAX_PENDING) return Promise.resolve({ skipped: "queue" });
     const worker = this.pickWorker();
+    if (!worker) return Promise.resolve({ skipped: "worker-error" });
     // Only a request queued behind another one carries a deadline. The lane's first request is always scanned: it may
     // wait out the worker's own start-up (thread boot, DB open, sqlite-vec load — 2.5 s measured on a busy machine), and
     // dropping it then would leave a slow repo's padding never memoized.
     const queued = this.inFlight(worker) > 0;
+    const deadline = queued ? Date.now() + waitMs : undefined;
     const id = this.nextId++;
     return new Promise<VectorSearchOutcome>((resolve) => {
       // The caller stops waiting at the budget. A scan already running finishes and its answer is memoized HERE, in
       // onMessage; a request still queued behind another scan by then is dropped in the worker (`deadline`).
       // Object.assign keeps the waiter object itself: its budget timer rewrites that object's `settle` and `timer`.
-      const entry: Pending = Object.assign(waiter(resolve, waitMs), { worker, key, generation: this.generation, mayExpire: queued, joiners: [] as Waiter[] });
+      const entry: Pending = Object.assign(waiter(resolve, waitMs), { worker, key, generation: this.generation, mayExpire: queued, deadline, joiners: [] as Waiter[] });
       this.pending.set(id, entry);
-      worker.postMessage({ kind: "search", id, dbPath: this.dbPath, repoId, text, k, ...(queued ? { deadline: Date.now() + waitMs } : {}) });
+      worker.postMessage({ kind: "search", id, dbPath: this.dbPath, repoId, text, k, ...(deadline !== undefined ? { deadline } : {}) });
       if (!queued) this.armLane(worker);
     });
   }
@@ -205,9 +221,12 @@ export class VectorSearchWorkerClient {
    * thread's start-up (1-1.7 s under load, test:freshness-worker 17 Nov), and a lane retired or crashed is replaced
    * before it is needed again.
    */
-  private pickWorker(): VectorWorkerLike {
+  private pickWorker(): VectorWorkerLike | null {
     this.clearIdle();
-    while (this.workers.length < MAX_WORKERS) this.spawnWorker();
+    // Row 12: a retired worker is a live thread until its statement returns; past 2 x MAX_WORKERS threads in all, no
+    // lane is added, and a search with no live lane left answers `worker-error` instead of spawning more.
+    while (this.workers.length < MAX_WORKERS && this.workers.length + this.retiring.size < 2 * MAX_WORKERS) this.spawnWorker();
+    if (this.workers.length === 0) return null;
     const idle = this.workers.find((w) => this.inFlight(w) === 0);
     if (idle) return idle;
     return this.workers.reduce((a, b) => (this.inFlight(b) < this.inFlight(a) ? b : a));
@@ -230,7 +249,7 @@ export class VectorSearchWorkerClient {
     this.pending.delete(m.id);
     // The lane finished its request in hand; the next one queued there (if any) starts now.
     this.clearLane(p.worker);
-    if (this.inFlight(p.worker) > 0) this.armLane(p.worker);
+    this.startNext(p.worker);
     if (m.kind === "result" && p.generation === this.generation) this.remember(p.key, m.rows);
     const outcome = (): VectorSearchOutcome =>
       m.kind === "result" ? { rows: copyRows(m.rows) } : m.kind === "expired" ? { skipped: "budget" } : { skipped: "worker-error" };
@@ -247,6 +266,7 @@ export class VectorSearchWorkerClient {
 
   /** A worker that errored or exited: its own waiters settle `worker-error`; the other lane is untouched. */
   private onGone(w: VectorWorkerLike): void {
+    this.retiring.delete(w);
     const i = this.workers.indexOf(w);
     if (i < 0) return;
     this.workers.splice(i, 1);
@@ -254,6 +274,21 @@ export class VectorSearchWorkerClient {
     this.failWhere((p) => p.worker === w);
     if (this.workers.length === 0) this.clearIdle();
     else if (this.pending.size === 0) this.armIdle();
+  }
+
+  /**
+   * The lane moved to its oldest queued request (the worker is serial and FIFO; `pending` keeps post order). Row 12:
+   * that request is no longer liable to expire once the worker has started it — the worker checked its deadline
+   * BEFORE posting the answer that brought us here, so a deadline still ahead now was ahead then — and a retry of
+   * the same query joins it instead of scanning it again on the other lane.
+   */
+  private startNext(w: VectorWorkerLike): void {
+    for (const p of this.pending.values()) {
+      if (p.worker !== w) continue;
+      if (p.mayExpire && p.deadline !== undefined && Date.now() < p.deadline) p.mayExpire = false;
+      this.armLane(w);
+      return;
+    }
   }
 
   private armLane(w: VectorWorkerLike): void {
@@ -280,8 +315,10 @@ export class VectorSearchWorkerClient {
     if (i < 0) return;
     this.workers.splice(i, 1);
     this.retired++;
+    this.retiring.add(w);
     this.failWhere((p) => p.worker === w);
-    void w.terminate().catch(() => 0);
+    // The thread lives until the statement in hand returns; it counts against the spawn bound until then.
+    void w.terminate().catch(() => 0).finally(() => this.retiring.delete(w));
     if (this.workers.length === 0) this.clearIdle();
     else if (this.pending.size === 0) this.armIdle();
   }
