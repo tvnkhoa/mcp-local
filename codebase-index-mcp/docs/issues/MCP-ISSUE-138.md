@@ -18,6 +18,9 @@
 - **Impact:** a gate that never ends instead of a red; at the merge gate it holds the heavy lock and the wave.
 - **Workaround used:** killed the run's own process tree; ran the file alone (exits in 6 s, 24/24).
 - **Fix:** every hold-open interval is made by `hold()` and cleared in an `afterEach`, pass or fail. The row's own new
-  "answered at once" check uses a race against `setImmediate` instead of a wall-clock bound.
+  "answered at once" check uses a race against `setImmediate` instead of a wall-clock bound. With the hang gone, the
+  next loaded `test:unit` named the assertion that had been failing: "lane cap: a scan past laneCapMs retires its
+  lane" waited a fixed 20 ms for the second lane's cap, which was armed at least 20 ms (stuck-a's budget) after the
+  first; it now waits for `retiredCount === 2`, bounded at 2 s.
 - **Enhancement proposal:** the same shape (an interval cleared only on success) may exist in other `*.test.ts` files;
   a `--test-timeout` on `test:unit` would turn any such hang into a reported failure.

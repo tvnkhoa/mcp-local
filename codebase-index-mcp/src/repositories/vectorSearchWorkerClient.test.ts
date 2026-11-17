@@ -268,7 +268,9 @@ test("lane cap: a scan past laneCapMs retires its lane — waiters settled, work
   assert.equal(c.pendingCount, 3);
   assert.deepEqual(await queued, { skipped: "worker-error" }, "the waiter behind the stuck scan is released at the cap, not at its budget");
   assert.ok(performance.now() - t0 < 2_000, `released at the cap (${String(Math.round(performance.now() - t0))} ms)`);
-  await new Promise((r) => setTimeout(r, 20));
+  // stuck-b's lane was armed after stuck-a's 20 ms budget, so its cap fires that much later (more under load: a fixed
+  // 20 ms wait here failed in test:unit, row 12). Wait for it, bounded.
+  for (const end = performance.now() + 2_000; c.retiredCount < 2 && performance.now() < end; ) await new Promise((r) => setTimeout(r, 5));
   assert.equal(c.retiredCount, 2);
   assert.deepEqual(terminated, spawned, "every stuck worker was terminated");
   assert.equal(c.workerCount, 0);
