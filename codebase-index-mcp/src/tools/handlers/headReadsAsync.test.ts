@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync as fsRmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,6 +19,14 @@ import { handleChangeImpact, handleDetectChanges } from "./indexHandler.js";
  * HEAD, `git status`, `git diff` and `git rev-list` off the server thread. Same answers as the sync reads; a bad ref
  * still maps to InvalidParams.
  */
+
+/**
+ * Temp-dir cleanup for every test here. Under machine load Windows can still hold a handle on a just-used directory
+ * (git, a virus scanner) and a bare rmSync throws EBUSY; retry with a short back-off before giving up.
+ */
+function rmSync(target: string, options: { recursive?: boolean; force?: boolean } = {}): void {
+  fsRmSync(target, { ...options, maxRetries: 10, retryDelay: 100 });
+}
 
 function gitIn(dir: string) {
   return (...args: string[]): string => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
