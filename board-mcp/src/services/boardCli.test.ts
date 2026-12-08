@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { argvOf, call, configFor, SESSION, stubRepo } from "../tools/testSupport.test.js";
-import { interpretRun, parseJsonOutput } from "./boardCli.js";
+import { createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, readLockPath } from "./boardCli.js";
 
 const root = stubRepo();
 const config = configFor(root);
@@ -121,4 +125,184 @@ test("arg quoting round-trip: Vietnamese, backticks, $, \\\\, ||, quotes and %VA
   const why = "lý do: `x` $y \\z || w";
   const { payload } = await call(config, "reopen", { unit: "screen--review-intent", phase: "P2", why, session: SESSION });
   assert.ok(argvOf(payload.text).includes(`--why=${why}`));
+});
+
+// --- read lane: BM-1 (warming) and BM-2 (single flight) ----------------------
+//
+// A stub board.mjs of its own: it sleeps `sleep.json`'s ms, logs START/END lines, and logs OVERLAP
+// when another stub run is going at the same moment (a marker file). Times are the real limits
+// scaled down: the old 120 s kill → callTimeoutMs, the 45 s wait → readWaitMs.
+
+const SLOW_STUB = `
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+const dir = path.dirname(fileURLToPath(import.meta.url))
+const argv = process.argv.slice(2)
+const ms = JSON.parse(fs.readFileSync(path.join(dir, 'sleep.json'), 'utf8')).ms
+const marker = path.join(dir, 'running')
+const log = (l) => fs.appendFileSync(path.join(dir, 'log.txt'), l + '\\n')
+if (fs.existsSync(marker)) log('OVERLAP')
+fs.writeFileSync(marker, String(process.pid))
+log('START ' + JSON.stringify(argv))
+setTimeout(() => { fs.rmSync(marker, { force: true }); log('END'); console.log('ARGV ' + JSON.stringify(argv)) }, ms)
+`;
+
+function slowRepo(sleepMs: number): { root: string; lockDir: string; log: () => string[]; setSleep: (ms: number) => void } {
+  const root = mkdtempSync(path.join(os.tmpdir(), "board-mcp-slow-"));
+  const dir = path.join(root, "checks", "board");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "board.mjs"), SLOW_STUB);
+  const setSleep = (ms: number) => writeFileSync(path.join(dir, "sleep.json"), JSON.stringify({ ms }));
+  setSleep(sleepMs);
+  const lockDir = mkdtempSync(path.join(os.tmpdir(), "board-mcp-lock-"));
+  const logFile = path.join(dir, "log.txt");
+  const log = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((l) => l !== "") : []);
+  return { root, lockDir, log, setSleep };
+}
+
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function until(cond: () => boolean, maxMs = 15_000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > maxMs) throw new Error("condition not met in time");
+    await sleepMs(50);
+  }
+}
+
+test("BM-1 (wec.aria acceptance 1): a read past the old kill limit answers `warming`, then its result on retry — never `timeout`", async () => {
+  const repo = slowRepo(1500);
+  // The run (1.5 s) outlasts the old per-call kill (400 ms, standing in for 120 s) and the read wait (300 ms).
+  const cfg = configFor(repo.root, { callTimeoutMs: 400, readWaitMs: 300, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const first = await call(cfg, "status", { profile: "nano" }, run);
+  assert.equal(first.isError, false, JSON.stringify(first.payload));
+  assert.equal(first.payload.ok, false);
+  assert.equal(first.payload.warming, true);
+  assert.equal(typeof first.payload.retryAfterSec, "number");
+  assert.ok(!Number.isNaN(Date.parse(first.payload.startedAt)));
+  await until(() => repo.log().includes("END"));
+  const retry = await call(cfg, "status", { profile: "nano" }, run);
+  assert.equal(retry.isError, false, JSON.stringify(retry.payload));
+  assert.equal(retry.payload.ok, true);
+  assert.deepEqual(argvOf(retry.payload.text), ["status", "--summary", "--json"]);
+  assert.equal(repo.log().filter((l) => l.startsWith("START")).length, 1, "the retry ran nothing new");
+});
+
+test("BM-1: a retry while the run is still going joins it and gets the result", async () => {
+  const repo = slowRepo(1000);
+  const cfg = configFor(repo.root, { readWaitMs: 200, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  assert.equal((await call(cfg, "next", {}, run)).payload.warming, true);
+  const retry = await call(cfg, "next", {}, run);
+  // Still warming at 400 ms, or done — but one run either way.
+  if (retry.payload.warming !== true) assert.equal(retry.payload.ok, true);
+  await until(() => repo.log().includes("END"));
+  const done = await call(cfg, "next", {}, run);
+  assert.equal(done.payload.ok, true);
+  assert.equal(repo.log().filter((l) => l.startsWith("START")).length, 1);
+});
+
+test("BM-1: a read run is killed only at BOARD_READ_TIMEOUT_MS, and says so", async () => {
+  const repo = slowRepo(5000);
+  const cfg = configFor(repo.root, { callTimeoutMs: 100, readWaitMs: 3000, readTimeoutMs: 600 });
+  const { isError, payload } = await call(cfg, "left", {}, createBoardRunner(cfg, { lockDir: repo.lockDir }));
+  assert.equal(isError, true);
+  assert.equal(payload.code, "timeout");
+  assert.match(payload.message, /BOARD_READ_TIMEOUT_MS/);
+});
+
+test("BM-2 (wec.aria acceptance 2): two concurrent identical reads in one process start ONE run", async () => {
+  const repo = slowRepo(600);
+  const cfg = configFor(repo.root, { readWaitMs: 10_000, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const [a, b] = await Promise.all([call(cfg, "check", {}, run), call(cfg, "check", {}, run)]);
+  assert.equal(a.payload.ok, true);
+  assert.equal(b.payload.ok, true);
+  assert.equal(repo.log().filter((l) => l.startsWith("START")).length, 1);
+});
+
+test("BM-2: different read verbs in one process queue — never two runs at once", async () => {
+  const repo = slowRepo(400);
+  const cfg = configFor(repo.root, { readWaitMs: 10_000, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const results = await Promise.all([call(cfg, "status", {}, run), call(cfg, "next", {}, run), call(cfg, "left", {}, run)]);
+  for (const r of results) assert.equal(r.payload.ok, true, JSON.stringify(r.payload));
+  const log = repo.log();
+  assert.equal(log.filter((l) => l.startsWith("START")).length, 3);
+  assert.ok(!log.includes("OVERLAP"), log.join("\n"));
+});
+
+test("BM-2 (wec.aria acceptance 2): two board-mcp processes (two runners, one tmp lock) never run the CLI at once", async () => {
+  const repo = slowRepo(500);
+  const cfg = configFor(repo.root, { readWaitMs: 10_000, readTimeoutMs: 10_000 });
+  const p1 = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const p2 = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const results = await Promise.all([call(cfg, "status", {}, p1), call(cfg, "status", {}, p2), call(cfg, "check", {}, p1), call(cfg, "check", {}, p2)]);
+  for (const r of results) assert.equal(r.payload.ok, true, JSON.stringify(r.payload));
+  const log = repo.log();
+  assert.ok(!log.includes("OVERLAP"), log.join("\n"));
+  assert.equal(log.filter((l) => l.startsWith("START")).length, 4, "per process, identical argv shares a run; across processes the second waits");
+  assert.ok(!existsSync(readLockPath(repo.root, repo.lockDir)), "the lock is released");
+  assert.ok(!readdirSync(repo.root).some((f) => f.includes("lock")), "nothing written into BOARD_REPO_ROOT");
+});
+
+test("BM-2: a stale cross-process lock (dead holder pid) is taken over", async () => {
+  const repo = slowRepo(50);
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert.ok(typeof dead === "number");
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  writeFileSync(lockFile, JSON.stringify({ pid: dead, at: Date.now(), token: "dead" }));
+  assert.equal(lockIsStale(lockFile, 600_000), true);
+  const cfg = configFor(repo.root, { readWaitMs: 3000, readTimeoutMs: 600_000 });
+  const { payload } = await call(cfg, "status", {}, createBoardRunner(cfg, { lockDir: repo.lockDir }));
+  assert.equal(payload.ok, true, JSON.stringify(payload));
+  assert.ok(!existsSync(lockFile));
+});
+
+test("BM-2: a live holder's lock is waited on (warming), and one older than the read cap is taken over", async () => {
+  const repo = slowRepo(50);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: "live" }));
+  const cfg = configFor(repo.root, { readWaitMs: 300, readTimeoutMs: 600_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  assert.equal((await call(cfg, "status", {}, run)).payload.warming, true);
+  assert.equal(repo.log().length, 0, "nothing ran while a live holder had the lock");
+  // The same live pid, but held past the cap: stale.
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now() - 700_000, token: "live" }));
+  await until(() => repo.log().includes("END"));
+  assert.equal((await call(cfg, "status", {}, run)).payload.ok, true);
+});
+
+test("a write drops the kept read results: the next read runs again", async () => {
+  const repo = slowRepo(400);
+  const cfg = configFor(repo.root, { readWaitMs: 100, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const first = await call(cfg, "status", {}, run);
+  assert.equal(first.payload.warming, true, JSON.stringify(first.payload));
+  await until(() => repo.log().includes("END"));
+  repo.setSleep(0);
+  const claim = await call(cfg, "claim", { unit: "screen--x", session: SESSION }, run);
+  assert.equal(claim.payload.ok, true, JSON.stringify(claim.payload));
+  // The kept result is gone: this read starts a run of its own (answered at once or after a retry).
+  let after = await call(cfg, "status", {}, run);
+  for (let i = 0; i < 50 && after.payload.warming === true; i += 1) {
+    await sleepMs(100);
+    after = await call(cfg, "status", {}, run);
+  }
+  assert.equal(after.payload.ok, true, JSON.stringify(after.payload));
+  assert.equal(repo.log().filter((l) => l.startsWith("START [\"status")).length, 2);
+});
+
+test("a write verb past BOARD_CALL_TIMEOUT_MS is still killed and reported `timeout`, whatever the read limits", async () => {
+  const repo = slowRepo(5000);
+  const cfg = configFor(repo.root, { callTimeoutMs: 300, readWaitMs: 60_000, readTimeoutMs: 600_000 });
+  const t0 = Date.now();
+  const { isError, payload } = await call(cfg, "claim", { unit: "screen--x", session: SESSION }, createBoardRunner(cfg, { lockDir: repo.lockDir }));
+  assert.equal(isError, true);
+  assert.equal(payload.code, "timeout");
+  assert.equal(payload.message, "board.mjs claim did not finish within BOARD_CALL_TIMEOUT_MS and was killed.");
+  assert.ok(Date.now() - t0 < 4000, "killed at the write limit, not waited on");
+  assert.equal(readdirSync(repo.lockDir).length, 0, "a write takes no read lock");
 });

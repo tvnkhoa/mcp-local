@@ -29,6 +29,10 @@ export const BOARD_CLI_RELATIVE = "checks/board/board.mjs";
 export const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 /** A call longer than this is refused at load: the board's own mutex breaks a stale lock at 30 s. */
 export const MAX_CALL_TIMEOUT_MS = 600_000;
+/** How long a READ call waits for its run before answering `warming` (BM-1). */
+export const DEFAULT_READ_WAIT_MS = 45_000;
+/** How long a READ run may go on in the background before it is killed (BM-1), capped by MAX_CALL_TIMEOUT_MS. */
+export const DEFAULT_READ_TIMEOUT_MS = 600_000;
 
 export interface BoardConfig {
   /** `BOARD_REPO_ROOT` exactly as configured. Checked for absoluteness per call (`rootProblem`). */
@@ -37,6 +41,13 @@ export interface BoardConfig {
   readonly writeEnabled: boolean;
   /** `BOARD_CALL_TIMEOUT_MS` — one board.mjs run is killed past it. */
   readonly callTimeoutMs: number;
+  /**
+   * `BOARD_READ_WAIT_MS` — a read call answers `warming` past it while its run goes on. Optional in
+   * the type so a hand-built config (tests) can leave it out; absent means DEFAULT_READ_WAIT_MS.
+   */
+  readonly readWaitMs?: number;
+  /** `BOARD_READ_TIMEOUT_MS` — a read run is killed past it. Absent means DEFAULT_READ_TIMEOUT_MS. */
+  readonly readTimeoutMs?: number;
 }
 
 /**
@@ -52,7 +63,9 @@ export function loadConfig(source?: EnvSource): BoardConfig {
   return {
     repoRoot,
     writeEnabled: reader.strictFlag("BOARD_WRITE_ENABLED"),
-    callTimeoutMs: Math.min(reader.positiveNumber("BOARD_CALL_TIMEOUT_MS", DEFAULT_CALL_TIMEOUT_MS), MAX_CALL_TIMEOUT_MS)
+    callTimeoutMs: Math.min(reader.positiveNumber("BOARD_CALL_TIMEOUT_MS", DEFAULT_CALL_TIMEOUT_MS), MAX_CALL_TIMEOUT_MS),
+    readWaitMs: reader.positiveNumber("BOARD_READ_WAIT_MS", DEFAULT_READ_WAIT_MS),
+    readTimeoutMs: Math.min(reader.positiveNumber("BOARD_READ_TIMEOUT_MS", DEFAULT_READ_TIMEOUT_MS), MAX_CALL_TIMEOUT_MS)
   };
 }
 
@@ -77,11 +90,21 @@ export function boardRepoRootFromEnv(): string | null {
   return env().optionalString("BOARD_REPO_ROOT") ?? null;
 }
 
+/** The read lane's limits with defaults applied. A wait past the run's cap just sees the `timeout`. */
+export function readLimits(config: BoardConfig): { readonly waitMs: number; readonly timeoutMs: number } {
+  return {
+    waitMs: config.readWaitMs ?? DEFAULT_READ_WAIT_MS,
+    timeoutMs: Math.min(config.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS, MAX_CALL_TIMEOUT_MS)
+  };
+}
+
 /** Non-secret echo for `health_check` and the start-up log. Nothing here is a credential. */
 export function describeConfig(config: BoardConfig): Record<string, unknown> {
   return {
     repoRoot: config.repoRoot.replace(/\\/g, "/"),
     writeEnabled: config.writeEnabled,
-    callTimeoutMs: config.callTimeoutMs
+    callTimeoutMs: config.callTimeoutMs,
+    readWaitMs: readLimits(config).waitMs,
+    readTimeoutMs: readLimits(config).timeoutMs
   };
 }

@@ -223,7 +223,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The weight rubric for a kind, and — with `yes` — the weight it recommends (board.mjs assess). `yes: []` means every answer was no.",
+      "description": "The weight rubric for a kind, and — with `yes` — the weight it recommends (board.mjs assess). `yes: []` means every answer was no. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -358,7 +358,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Every unit file against the rules — what CI runs (board.mjs check). Findings come back as `ok: false` with the listing in `text`; that is a report, not a failure of the tool.",
+      "description": "Every unit file against the rules — what CI runs (board.mjs check). Findings come back as `ok: false` with the listing in `text`; that is a report, not a failure of the tool. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -507,7 +507,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Will these owner words pass a gate? Finds the newest message the OWNER wrote, in this repo's transcripts, that contains `words` — prints its --session and --uuid (board.mjs find). Call it before passing the words to a gate tool.",
+      "description": "Will these owner words pass a gate? Finds the newest message the OWNER wrote, in this repo's transcripts, that contains `words` — prints its --session and --uuid (board.mjs find). Call it before passing the words to a gate tool. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -542,7 +542,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The last gate run (checks/.last-gate.json) split into failures naming this unit's files and another session's (board.mjs gate). Runs no gate. `ok: false` means some failure names the unit's files.",
+      "description": "The last gate run (checks/.last-gate.json) split into failures naming this unit's files and another session's (board.mjs gate). Runs no gate. `ok: false` means some failure names the unit's files. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -677,7 +677,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Every discovery left or parked, the due ones first (board.mjs left).",
+      "description": "Every discovery left or parked, the due ones first (board.mjs left). A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -800,7 +800,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Which unit to pick up next: the horizontal queue in order, and the unit to claim next (board.mjs next).",
+      "description": "Which unit to pick up next: the horizontal queue in order, and the unit to claim next (board.mjs next). A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -827,7 +827,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The owner's messages in `session`'s transcript since the unit's phase began, as ## Owner notes rows (board.mjs notes, read form — writes nothing). `notes_write` puts them into the verify file.",
+      "description": "The owner's messages in `session`'s transcript since the unit's phase began, as ## Owner notes rows (board.mjs notes, read form — writes nothing). `notes_write` puts them into the verify file. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1221,7 +1221,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Where is every unit on the board, and what is next (board.mjs status) — or one unit with `unit`. With `unit`, also returns `unitFile`: the RAW checks/board/units/<id>.json — never interpreted; phase, waits and claims are what `text` says. `profile: \"nano\"` without `unit` or `today` (→ --summary): the CLI's short summary (counts, claims, holds, offBoard, dueDiscoveries) instead of the whole board. `today: true` (→ --today): one line per unit with a claim, assign, report or accept in today's working day (04:00–04:00 local) — `by` keeps one session's.",
+      "description": "Where is every unit on the board, and what is next (board.mjs status) — or one unit with `unit`. With `unit`, also returns `unitFile`: the RAW checks/board/units/<id>.json — never interpreted; phase, waits and claims are what `text` says. `profile: \"nano\"` without `unit` or `today` (→ --summary): the CLI's short summary (counts, claims, holds, offBoard, dueDiscoveries) instead of the whole board. `today: true` (→ --today): one line per unit with a claim, assign, report or accept in today's working day (04:00–04:00 local) — `by` keeps one session's. A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
