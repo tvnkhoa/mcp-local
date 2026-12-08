@@ -28,6 +28,8 @@ const req = createRequire(process.env.PACKAGE_ROOT + "/package.json");
 const Parser = req("tree-sitter");
 const parser = new Parser();
 parser.setLanguage(req("tree-sitter-typescript").typescript);
+// Row 4: tell the child this worker has loaded (the pool forwards no message without a job id): one file per worker.
+if (process.env.READY_DIR) require("node:fs").writeFileSync(require("node:path").join(process.env.READY_DIR, "ready-" + require("node:worker_threads").threadId), "");
 parentPort.on("message", (message) => {
   if (message.type === "close") { parentPort.close(); return; }
   if (process.env.POOL_NEGATIVE_CONTROL && message.input.source.length < 100) return; // never answers: the pool cannot serve
@@ -39,27 +41,42 @@ parentPort.on("message", (message) => {
 
 const CHILD = `
 const { ExtractionWorkerPool } = await import(process.env.POOL_MODULE);
+const fs = await import("node:fs");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Row 4 (2026-12-08): before a job, wait until the slot's current worker has loaded tree-sitter (the fixture writes
+// one file per loaded worker), so a job's 300 ms clock never covers a cold start. Bounded; prints the wait.
+const readyCount = () => { try { return fs.readdirSync(process.env.READY_DIR).length; } catch { return 0; } };
+const waitReady = async (n) => {
+  const t0 = Date.now();
+  while (readyCount() < n && Date.now() - t0 < 10000) await sleep(20);
+  console.log("ready w" + String(n) + " " + String(readyCount() >= n) + " " + String(Date.now() - t0) + "ms");
+};
 const pool = new ExtractionWorkerPool(1, 300, { workerUrl: new URL(process.env.FIXTURE_URL) });
-await sleep(3000); // the worker loads before the job's clock starts
+let workers = 1;
+await waitReady(workers); // the worker loads before the job's clock starts
 const chunk = "export function f(a: number, b: string): Promise<Map<string, number[]>> { const x = [1,2,3].map((y) => ({ y, z: String(y) })); return new Promise((r) => r(new Map())); }\\n";
 const big = chunk.repeat(12000); // ~2 MB: ~0.8 s of parse (solo), so the 300 ms timeout fires inside it
 const first = await pool.extract({ repoId: "t", filePath: "big.ts", language: "typescript", source: big });
 console.log("first " + first.status + " " + (first.reason ?? ""));
+workers++; // the timeout retired the first worker and gave the slot a fresh one
 await sleep(3000); // a terminate mid-parse kills the process inside this window
 // Row #19 (2026-11-13): the job clock starts when the job is posted, so the replacement worker's cold start (tree-sitter
 // load) falls inside the second job's 300 ms when the machine is loaded — "second timeout" under a local suite, 7/7 ok
 // alone. The claim is that the pool serves again after a retire, not that a cold worker loads in 300 ms on a busy
-// machine: up to SECOND_TRIES attempts, 1-3 s apart, each printed. A pool that never serves again fails all of them
+// machine. Row 4 (2026-12-08): sleeping 1-3 s between tries did not cover it — a try that times out retires the
+// still-cold worker, so the next try meets another cold one (11-17: "second tries timeout,timeout,timeout,timeout,
+// timeout" in a 408 s unit run under load). Each try now first waits for the slot's worker to have loaded; the tries
+// remain for a starved event loop on a loaded worker. A pool that never serves again fails all of them
 // (POOL_NEGATIVE_CONTROL=1: the fixture worker never answers the small job, so "second timeout").
 const SECOND_TRIES = 5;
 const tries = [];
 let second;
 for (let i = 0; i < SECOND_TRIES; i++) {
+  if (i > 0) workers++; // the previous try's timeout retired that worker too
+  await waitReady(workers);
   second = await pool.extract({ repoId: "t", filePath: "small.ts", language: "typescript", source: "export const a = 1;\\n" });
   tries.push(second.status);
   if (second.status === "ok" || i === SECOND_TRIES - 1) break;
-  await sleep(1000 * Math.min(3, i + 1));
 }
 console.log("second tries " + tries.join(","));
 console.log("second " + second.status);
@@ -67,11 +84,13 @@ await pool.dispose();
 console.log("SURVIVED retiring=" + String(pool.retiringCount ?? "n/a"));
 `;
 
-test("a job timed out mid-parse retires its worker and the process survives (MCP-ISSUE-123)", { timeout: 120_000 }, () => {
+test("a job timed out mid-parse retires its worker and the process survives (MCP-ISSUE-123)", { timeout: 120_000 }, (t) => {
   // Files, not `-e`: workers inherit the parent's execArgv, and `--input-type` would break every worker.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pool-survival-"));
   const child = path.join(dir, "child.mjs");
   const fixture = path.join(dir, "fixture-worker.cjs");
+  const readyDir = path.join(dir, "ready");
+  fs.mkdirSync(readyDir);
   fs.writeFileSync(child, CHILD);
   fs.writeFileSync(fixture, FIXTURE_WORKER);
   let r;
@@ -79,7 +98,7 @@ test("a job timed out mid-parse retires its worker and the process survives (MCP
     r = spawnSync(process.execPath, ["--import", "tsx", child], {
       encoding: "utf8",
       cwd: packageRoot,
-      env: { ...process.env, POOL_MODULE: poolModule, FIXTURE_URL: pathToFileURL(fixture).href, PACKAGE_ROOT: packageRoot },
+      env: { ...process.env, POOL_MODULE: poolModule, FIXTURE_URL: pathToFileURL(fixture).href, PACKAGE_ROOT: packageRoot, READY_DIR: readyDir },
       timeout: 110_000
     });
   } finally {
@@ -87,6 +106,7 @@ test("a job timed out mid-parse retires its worker and the process survives (MCP
   }
   const code = r.status === null ? null : r.status >>> 0;
   const detail = `exit ${code === null ? `signal ${String(r.signal)}` : `0x${code.toString(16)}`}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr.slice(-2000)}`;
+  t.diagnostic(r.stdout.trim().split(/\r?\n/).join(" | "));
   assert.notEqual(code, 0xc0000409, `the process died mid-parse (0xC0000409):\n${detail}`);
   assert.equal(code, 0, detail);
   assert.match(r.stdout, /^first timeout job-timeout$/m, detail);
