@@ -117,7 +117,13 @@ export interface CallOptions {
   readonly omitTextWithJson?: boolean;
   /** Replaces the generic refusal hint, e.g. for a tool that passes the owner's words. */
   readonly refusalHint?: string;
+  /** A read tool (readTools.ts): the runner's read lane — `warming` past BOARD_READ_WAIT_MS, single-flight. */
+  readonly read?: boolean;
 }
+
+/** The sentence every read tool's description ends with (BM-1). */
+export const WARMING_SENTENCE =
+  " A cold board can take minutes: past BOARD_READ_WAIT_MS the answer is `{ ok: false, warming: true, retryAfterSec }` — not an error; the run goes on, and the same call after retryAfterSec returns its result.";
 
 /** Run board.mjs `<command> ...args` and classify the result. */
 export async function callBoard(
@@ -128,7 +134,7 @@ export async function callBoard(
 ): Promise<Result<BoardResult, PlatformError>> {
   // The runner never rejects for a CLI failure — it resolves with the exit. A throw here is a
   // defect, and dispatch turns it into internal_error.
-  const outcome = await run([command, ...args]);
+  const outcome = await (options.read === true ? run([command, ...args], { read: true }) : run([command, ...args]));
   const result = interpretRun(outcome, { command, findingsExit: options.findingsExit, parseJson: options.parseJson, omitTextWithJson: options.omitTextWithJson });
   // The owner-words hint only for a refusal about the words (wec.aria acceptance): a "not on disk"
   // refusal of the same tool keeps the generic hint, which tells the caller to read `why`.

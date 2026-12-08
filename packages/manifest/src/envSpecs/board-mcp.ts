@@ -1,9 +1,9 @@
 /**
- * `board-mcp`'s environment contract — 3 vars.
+ * `board-mcp`'s environment contract — 5 vars.
  *
  * The server is a thin wrapper over one CLI (`checks/board/board.mjs` in the repo named by
  * `BOARD_REPO_ROOT`), so it needs only where that repo is, whether the write subcommands may run,
- * and how long one CLI call may take.
+ * how long one CLI call may take, and how long a READ call waits before answering `warming`.
  *
  * `BOARD_REPO_ROOT` is checked for absoluteness when a tool runs, not at start-up: the contract
  * snapshot boots every server with a non-path placeholder for it, and a server that refused to
@@ -40,6 +40,22 @@ export const boardEnv: readonly EnvField[] = [
     codeDefault: "120000",
     kind: "number",
     section: "Limits",
-    note: "Per-call timeout for one board.mjs run; the child gets SIGTERM past it. status and check take ~3 s on a warm history cache and 56–120 s on a cold one. A write killed mid-lock leaves board.mjs's mutex held up to 30 s."
+    note: "Per-call timeout for one board.mjs run; the child gets SIGTERM past it. status and check take ~3 s on a warm history cache and 56–120 s on a cold one. A write killed mid-lock leaves board.mjs's mutex held up to 30 s. Read verbs use BOARD_READ_WAIT_MS / BOARD_READ_TIMEOUT_MS instead."
+  },
+  {
+    name: "BOARD_READ_WAIT_MS",
+    required: false,
+    codeDefault: "45000",
+    kind: "number",
+    section: "Limits",
+    note: "How long a READ call (status, next, left, check, assess, gate, find, notes) waits for its board.mjs run. Past it the call answers { ok: false, warming: true, retryAfterSec } — not an error — while the run goes on; the retry returns its result (kept 120 s). Concurrent reads share one run, one at a time per repo across board-mcp processes (a lock file under the OS temp dir)."
+  },
+  {
+    name: "BOARD_READ_TIMEOUT_MS",
+    required: false,
+    codeDefault: "600000",
+    kind: "number",
+    section: "Limits",
+    note: "A READ run going on in the background is killed past this; capped at 600000. Writes keep BOARD_CALL_TIMEOUT_MS."
   }
 ];

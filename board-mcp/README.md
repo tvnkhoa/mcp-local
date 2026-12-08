@@ -29,9 +29,11 @@ New tools appear; changed parameters of existing ones need a new session.
 |---|---|---|---|
 | `BOARD_REPO_ROOT` | **yes** | — | Absolute path; the CLI runs with this as its cwd. e.g. D:/1.SourceCode/crm/wec.aria |
 | `BOARD_WRITE_ENABLED` | no | `false` | The board's write subcommands (new, claim, advance, acknowledge, …) are DISABLED unless exactly true or 1. The tools are still advertised; the gate is enforced when they are called. |
-| `BOARD_CALL_TIMEOUT_MS` | no | `120000` *(code)* | Per-call timeout for one board.mjs run; the child gets SIGTERM past it. status and check take ~3 s on a warm history cache and 56–120 s on a cold one. A write killed mid-lock leaves board.mjs's mutex held up to 30 s. |
+| `BOARD_CALL_TIMEOUT_MS` | no | `120000` *(code)* | Per-call timeout for one board.mjs run; the child gets SIGTERM past it. status and check take ~3 s on a warm history cache and 56–120 s on a cold one. A write killed mid-lock leaves board.mjs's mutex held up to 30 s. Read verbs use BOARD_READ_WAIT_MS / BOARD_READ_TIMEOUT_MS instead. |
+| `BOARD_READ_WAIT_MS` | no | `45000` *(code)* | How long a READ call (status, next, left, check, assess, gate, find, notes) waits for its board.mjs run. Past it the call answers { ok: false, warming: true, retryAfterSec } — not an error — while the run goes on; the retry returns its result (kept 120 s). Concurrent reads share one run, one at a time per repo across board-mcp processes (a lock file under the OS temp dir). |
+| `BOARD_READ_TIMEOUT_MS` | no | `600000` *(code)* | A READ run going on in the background is killed past this; capped at 600000. Writes keep BOARD_CALL_TIMEOUT_MS. |
 
-3 variables. Defaults marked *(code)* are the server's own fallback and are **not** written into your agent config — set them only to override.
+5 variables. Defaults marked *(code)* are the server's own fallback and are **not** written into your agent config — set them only to override.
 
 <!-- END GENERATED: env-table -->
 
@@ -117,12 +119,39 @@ Every board tool answers `{ ok, json?, text, refused?, why?, hint? }`:
 - **`check` / `gate` exit 1 with no `board: ` line** → `ok: false` with the findings in `text` —
   a report, not a failure.
 - **any other non-zero exit** (a stack trace, git failing) → MCP error `upstream_error`, stderr tail
-  in `detail`. Output past 8 MiB is stopped → `upstream_error`. Past `BOARD_CALL_TIMEOUT_MS`
-  (default 120 s: board.mjs measures `status` / `check` at 56–120 s on a cold history cache) the
-  child gets SIGTERM → `timeout`. A write killed inside board.mjs's `with_lock` leaves its mutex
-  directory behind; board.mjs breaks a lock older than 30 s, so the next write may wait that long.
+  in `detail`. Output past 8 MiB is stopped → `upstream_error`. A **write** past
+  `BOARD_CALL_TIMEOUT_MS` (default 120 s) gets SIGTERM → `timeout`. A write killed inside board.mjs's
+  `with_lock` leaves its mutex directory behind; board.mjs breaks a lock older than 30 s, so the
+  next write may wait that long.
+- **a read still running after `BOARD_READ_WAIT_MS`** (default 45 s) → `ok: false, warming: true,
+  retryAfterSec, startedAt` — **not an error**. board.mjs measures `status` / `check` at 56–120 s on
+  a cold history cache (63 s alone, > 120 s with three at once); the run is not killed but goes on in
+  the background up to `BOARD_READ_TIMEOUT_MS` (default and cap 600 s → `timeout`). Call the same
+  tool again after `retryAfterSec`: it joins the run, or returns its result, kept 120 s (a write
+  through this server drops it, when the write starts and again when it ends). The kept result is
+  per process: a write by another session's board-mcp, or by the CLI, does not drop it, so a retry
+  may answer up to 120 s stale.
 - `status` with `unit` adds `unitFile`: the **raw** `checks/board/units/<id>.json`. Raw only —
   phase, waits and claims are what `text` says; deriving them here would duplicate `rules.mjs`.
+
+### Read lane — one cold run, not three
+
+The read tools (`status` `next` `left` `check` `assess` `gate` `find` `notes`) share one lane per
+server process: an identical argv joins the run in flight, any other read queues behind it (one
+read run at a time). Across board-mcp processes — one per Claude session on stdio — a lock file
+`<os.tmpdir()>/board-mcp-read-<sha256(BOARD_REPO_ROOT)[:16]>.lock` lets one read run at a time per
+repo; a second process waits on it (answering `warming` past its wait) and then runs on the warm
+cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS` plus 30 s, is taken
+over: a waiter takes `<lock>.takeover` (create-exclusive), checks the lock is still the one it judged
+stale and deletes it, all inside that guard, so however many waiters race, one holds the lock at a
+time. The guard names its pid: a dead holder's guard is broken at once, a live one's only after
+60 s, and only if it is still the guard judged. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`); a stale lock
+that cannot be deleted (ACL, antivirus) is polled, not spun on, until then. When the client goes
+(stdin ends) the lane is closed: the read run is killed and the lock freed.
+On Windows a server killed hard does not take its board.mjs child with it: the lock goes stale
+(dead pid) at once, so another process may start a read while that orphan still runs. Reads only
+read; the overlap costs time, not data.
+Nothing is written into `BOARD_REPO_ROOT`. Writes take neither the lane nor the lock.
 
 ### `--json` — waiting on wec.aria
 
@@ -191,7 +220,12 @@ it is mapped or excluded with a reason. The test needs a wec.aria checkout (`BOA
 - `tools.test.ts` — the table, annotations, guards, argument mapping, no `words`/`uuid` inputs,
   flag-injection refusals; every call through dispatch against a stub board.mjs that echoes argv.
 - `services/boardCli.test.ts` — exit classification; refusal / crash / findings / timeout end to
-  end; arg round-trip of Vietnamese text, backticks, `$`, `\`, `||`, quotes and `%VAR%`.
+  end; arg round-trip of Vietnamese text, backticks, `$`, `\`, `||`, quotes and `%VAR%`; the read
+  lane against a sleeping stub: `warming` then the result on retry, one run for concurrent reads,
+  no overlap across two runners sharing the lock, a dead holder's lock taken over (three child
+  processes racing on it: one holder at a time), a read during a write not kept past it, a stale
+  lock that cannot be deleted polled to its deadline, EPERM/EBUSY retried, a write still killed at
+  `BOARD_CALL_TIMEOUT_MS`.
 - `commandMap.test.ts` — the tool list against board.mjs's own subcommands.
 - `writePath.test.ts` — the REAL board.mjs on a scratch git repo (board code + units copied into a
   temp dir): claim, a second session refused, a gate refused without the owner's words, release.

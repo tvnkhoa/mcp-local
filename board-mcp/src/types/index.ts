@@ -9,10 +9,29 @@ export interface BoardRun {
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
+  /**
+   * Read lane only: the call's wait (BOARD_READ_WAIT_MS) ended before the run did. The run goes on
+   * in the background; the same call again returns its result. exitCode is null, output empty.
+   */
+  readonly warming?: { readonly retryAfterSec: number; readonly startedAt: string };
+  /** Read lane only: the run was killed at BOARD_READ_TIMEOUT_MS rather than BOARD_CALL_TIMEOUT_MS. */
+  readonly timeoutVar?: string;
+}
+
+export interface RunOptions {
+  /**
+   * A read verb (the tools in tools/readTools.ts): waits up to BOARD_READ_WAIT_MS, then answers
+   * `warming`; identical argv joins the run in flight; one read run at a time, across processes.
+   * Absent or false: a write, run exactly as before (killed at BOARD_CALL_TIMEOUT_MS).
+   */
+  readonly read?: boolean;
 }
 
 /** Runs board.mjs with an args ARRAY (never a shell). Injected so tests can stub it. */
-export type BoardRunner = (args: readonly string[]) => Promise<BoardRun>;
+export type BoardRunner = (args: readonly string[], options?: RunOptions) => Promise<BoardRun>;
+
+/** The server's runner: a BoardRunner that can be closed when the transport goes (stops the read lane). */
+export type ClosableBoardRunner = BoardRunner & { close(): void };
 
 /**
  * What every board tool returns.
@@ -33,6 +52,11 @@ export interface BoardResult {
   readonly refused?: boolean;
   readonly why?: string;
   readonly hint?: string;
+  /** A read whose run outlasted BOARD_READ_WAIT_MS: not an error — call again after `retryAfterSec`. */
+  readonly warming?: boolean;
+  readonly retryAfterSec?: number;
+  /** When the run this call is waiting on was asked for (ISO). */
+  readonly startedAt?: string;
   /** `status(unit)` only: the RAW unit file, never interpreted. */
   readonly unitFile?: unknown;
 }
