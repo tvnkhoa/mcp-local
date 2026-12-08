@@ -359,6 +359,8 @@ test("the env contract covers every server, and grew as S-35 intended", () => {
   // 52 -> 54 with CODEBASE_INDEX_LOOP_WATCHDOG_ENABLED / _THRESHOLD_MS (MCP-ISSUE-121): the event-loop hang watchdog.
   // 54 -> 55 with CODEBASE_INDEX_REFRESH_RUN_DEADLINE_MS (MCP-ISSUE-126): the gate/watcher refresh run deadline.
   // board-mcp arrived with 3: BOARD_REPO_ROOT, BOARD_WRITE_ENABLED, BOARD_CALL_TIMEOUT_MS.
+  // 3 -> 5 with BOARD_READ_WAIT_MS / BOARD_READ_TIMEOUT_MS (BM-1): a read on a cold board answers
+  // `warming` instead of being killed, and its run goes on in the background up to the read cap.
   const counts = Object.fromEntries(SERVERS.map((s) => [s.key, s.env.length]));
   assert.deepEqual(counts, {
     "codebase-index": 55,
@@ -366,7 +368,7 @@ test("the env contract covers every server, and grew as S-35 intended", () => {
     "observe-mcp": 31,
     "bitbucket-mcp": 16,
     "sqlserver-mcp": 25,
-    "board-mcp": 3
+    "board-mcp": 5
   });
 });
 
