@@ -201,10 +201,11 @@ for (const [hub, { why, harnesses }] of Object.entries(map.hubs)) {
   assert.deepEqual(mappedOf(hit).sort(), Object.keys(harnesses).sort(), `${hub}: selects exactly its narrow entry`);
   assert.ok(mappedOf(hit).length <= 12, `${hub}: ${String(mappedOf(hit).length)} harnesses > 12`);
 }
-// Narrowing the directory globs left no sibling uncovered: every non-test .ts in those directories still reaches @dist.
-for (const dir of ["middleware", "repositories", "resources", "services/indexing"]) {
+// Narrowing the directory globs left no sibling uncovered: every non-test .ts in those directories (src/ itself, config,
+// tools included) is listed in @dist or hubs, so a NEW file there selects harnesses instead of nothing under --mapped-only.
+for (const dir of ["", "config", "tools", "middleware", "repositories", "resources", "services/indexing"]) {
   for (const f of fs.readdirSync(path.join(ROOT, "src", dir)).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
-    const file = `codebase-index-mcp/src/${dir}/${f}`;
+    const file = `codebase-index-mcp/src/${dir === "" ? "" : `${dir}/`}${f}`;
     if (file in map.hubs) continue;
     assert.ok(groupRes.some((re) => re.test(file)), `${file}: listed in @dist`);
   }
@@ -220,25 +221,25 @@ for (const dir of ["middleware", "repositories", "resources", "services/indexing
     assert.equal(out.status, 0, `git ${args.join(" ")}: ${out.stderr}`);
     return out.stdout.trim();
   };
-  const SERVER = "codebase-index-mcp/src/server.ts";
+  const WIDE = "codebase-index-mcp/src/config/envConfig.ts";
   const HUB = "codebase-index-mcp/src/middleware/freshness.ts";
   const NEW = "scripts/new-thing.mjs";
-  for (const rel of [SERVER, HUB, NEW]) {
+  for (const rel of [WIDE, HUB, NEW]) {
     fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
     fs.writeFileSync(path.join(repo, rel), "// base\n");
   }
   git("init", "-q");
-  git("add", SERVER, HUB, NEW);
+  git("add", WIDE, HUB, NEW);
   git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base");
   const base = git("rev-parse", "HEAD");
   const cli = (...args) => spawnSync(process.execPath, [path.join(ROOT, "scripts", "run-tests.mjs"), ...args], { cwd: ROOT, env, encoding: "utf8" });
   const change = (...rels) => {
-    for (const rel of [SERVER, HUB, NEW]) fs.writeFileSync(path.join(repo, rel), rels.includes(rel) ? "// changed\n" : "// base\n");
+    for (const rel of [WIDE, HUB, NEW]) fs.writeFileSync(path.join(repo, rel), rels.includes(rel) ? "// changed\n" : "// base\n");
   };
   const listedCount = (out) => Number(/^(\d+) script\(s\):$/m.exec(out.stdout)?.[1]);
 
-  change(SERVER); // in @dist: every harness that runs against dist/
-  const dist = selectForChanges({ changed: [SERVER], map, suite });
+  change(WIDE); // in @dist: every harness that runs against dist/
+  const dist = selectForChanges({ changed: [WIDE], map, suite });
   assert.ok(mappedOf(dist).length > 12, "precondition: a @dist file maps to more than 12 harnesses");
   const capped = cli("--changed", base, "--mapped-only", "--list");
   assert.equal(capped.status, 3, `over the default cap exits 3: ${capped.stderr}`);
@@ -260,7 +261,7 @@ for (const dir of ["middleware", "repositories", "resources", "services/indexing
   assert.ok(hub.stdout.includes(`test:freshness-worker ← ${HUB}`));
   assert.equal(listedCount(hub), selectForChanges({ changed: [HUB], map, suite }).selected.length);
 
-  change(SERVER, NEW); // an unmapped file: the merge gate still runs the whole suite, never capped
+  change(WIDE, NEW); // an unmapped file: the merge gate still runs the whole suite, never capped
   const whole = cli("--changed", base, "--list");
   assert.equal(whole.status, 0);
   assert.match(whole.stdout, /not in test-map\.json → WHOLE SUITE: scripts\/new-thing\.mjs/);

@@ -37,8 +37,10 @@
   ],
   "groups": {
     "dist": [
-      "codebase-index-mcp/src/*.ts",
-      "codebase-index-mcp/src/config/**",
+      "codebase-index-mcp/src/index.ts",
+      "codebase-index-mcp/src/config/aliases.ts",
+      "codebase-index-mcp/src/config/envConfig.ts",
+      "codebase-index-mcp/src/config/performanceConfig.ts",
       "codebase-index-mcp/src/middleware/coverage.ts",
       "codebase-index-mcp/src/middleware/errors.ts",
       "codebase-index-mcp/src/middleware/indexGuardrails.ts",
@@ -106,7 +108,13 @@
       "codebase-index-mcp/src/services/analysis/valueContract.ts",
       "codebase-index-mcp/src/services/analysis/valueRepresentation.ts",
       "codebase-index-mcp/src/services/analysis/vitestConfig.ts",
-      "codebase-index-mcp/src/tools/*.ts",
+      "codebase-index-mcp/src/tools/common.ts",
+      "codebase-index-mcp/src/tools/graphImpact.ts",
+      "codebase-index-mcp/src/tools/index.ts",
+      "codebase-index-mcp/src/tools/indexingWatch.ts",
+      "codebase-index-mcp/src/tools/readMetadata.ts",
+      "codebase-index-mcp/src/tools/refactor.ts",
+      "codebase-index-mcp/src/tools/search.ts",
       "codebase-index-mcp/src/tools/handlers/analysisHandler.ts",
       "codebase-index-mcp/src/tools/handlers/bundleHandler.ts",
       "codebase-index-mcp/src/tools/handlers/crossRepoEndpoints.ts",
@@ -192,12 +200,41 @@
         "test:bundle-boot": "dependencies / externals: the bundle boots and loads its native modules",
         "test:server-envelopes": "the advertised version equals package.json version"
       }
+    },
+    "codebase-index-mcp/src/server.ts": {
+      "why": "createCodebaseIndexServer wires every tool call: error envelope, wrapCall, telemetry, the resource and refactor-apply gates; every harness that spawns dist/index.js reaches it, so @dist selected ~64; these assert its own behaviour",
+      "harnesses": {
+        "test:server-envelopes": "the entry point's wiring: error envelope, unknown-tool rejection, resources",
+        "test:unknown-input-honesty": "renderToolError / validation answers for inputs the server cannot answer",
+        "test:http-transport": "the transport option and per-session ownership of a refactor preview",
+        "test:bundle-boot": "the served bundle boots: handshake, tools/list, health_check",
+        "test:query-graph-timeout": "wrapCall overhead is part of the timed call; the server thread is never blocked",
+        "test:issue-049-shapes": "end-to-end response shape over stdio",
+        "test:profile-responses": "end-to-end response shape over stdio",
+        "test:refactor-profiles": "the refactor apply gate and profiles through the server",
+        "test:approval-token": "spawns dist/index.js; apply/approval answers pass through wrapCall and renderToolError (the ownership step)"
+      }
+    },
+    "codebase-index-mcp/src/config/serverVersion.ts": {
+      "why": "the version the server advertises; unit: serverVersion.test.ts; types and values here reach no other behaviour",
+      "harnesses": {
+        "test:server-envelopes": "the advertised version equals package.json version",
+        "test:bundle-boot": "serverInfo.version equals the health_check version in the bundle"
+      }
+    },
+    "codebase-index-mcp/src/tools/limits.ts": {
+      "why": "DescriptorLimits is a types-only interface (erased at build): typecheck and test:unit carry it; a boot and a tools/list check prove its two consumers (server.ts, tools/common.ts) still load",
+      "harnesses": {
+        "test:server-envelopes": "tools/list bounds built from DescriptorLimits",
+        "test:bundle-boot": "the bundle boots with the limits wired"
+      }
     }
   },
   "harnesses": {
     "test:approval-token": [
       "codebase-index-mcp/scripts/test/test-approval-token.mjs",
-      "@dist"
+      "@dist",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:base-class-dispatch": [
       "codebase-index-mcp/scripts/test/test-base-class-dispatch.mjs",
@@ -323,7 +360,8 @@
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
       "codebase-index-mcp/src/tools/handlers/searchHandler.ts",
       "codebase-index-mcp/src/services/analysis/docSection.ts",
-      "codebase-index-mcp/scripts/bundle.mjs"
+      "codebase-index-mcp/scripts/bundle.mjs",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:impact-join-parity": [
       "codebase-index-mcp/scripts/test/test-impact-join-parity.mjs",
@@ -346,7 +384,8 @@
       "@dist",
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
       "codebase-index-mcp/scripts/bundle.mjs",
-      "codebase-index-mcp/src/middleware/freshness.ts"
+      "codebase-index-mcp/src/middleware/freshness.ts",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:index-lock-contention": [
       "codebase-index-mcp/scripts/test/test-index-lock-contention.mjs",
@@ -367,7 +406,8 @@
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
       "codebase-index-mcp/src/tools/handlers/searchHandler.ts",
       "codebase-index-mcp/src/services/analysis/docSection.ts",
-      "codebase-index-mcp/src/resources/resourceHandler.ts"
+      "codebase-index-mcp/src/resources/resourceHandler.ts",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:issue-052-qualified-call": [
       "codebase-index-mcp/scripts/test/test-issue-052-qualified-call.mjs",
@@ -432,7 +472,8 @@
       "@dist",
       "@self",
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
-      "codebase-index-mcp/src/tools/handlers/searchHandler.ts"
+      "codebase-index-mcp/src/tools/handlers/searchHandler.ts",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:query-refresh": [
       "codebase-index-mcp/scripts/test/test-query-refresh.mjs",
@@ -451,7 +492,8 @@
       "codebase-index-mcp/scripts/test/test-refactor-preview-profiles.mjs",
       "@dist",
       "@self",
-      "codebase-index-mcp/src/middleware/freshness.ts"
+      "codebase-index-mcp/src/middleware/freshness.ts",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:register-worktree": [
       "codebase-index-mcp/scripts/test/test-register-worktree.mjs",
@@ -484,7 +526,10 @@
       "@dist",
       "codebase-index-mcp/scripts/bundle.mjs",
       "codebase-index-mcp/src/repositories/vectorSearchWorkerClient.ts",
-      "codebase-index-mcp/package.json"
+      "codebase-index-mcp/package.json",
+      "codebase-index-mcp/src/server.ts",
+      "codebase-index-mcp/src/config/serverVersion.ts",
+      "codebase-index-mcp/src/tools/limits.ts"
     ],
     "test:server-envelopes": [
       "codebase-index-mcp/scripts/test/test-server-envelopes.mjs",
@@ -492,7 +537,10 @@
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
       "codebase-index-mcp/src/resources/resourceHandler.ts",
       "codebase-index-mcp/src/services/indexing/indexPipeline.ts",
-      "codebase-index-mcp/package.json"
+      "codebase-index-mcp/package.json",
+      "codebase-index-mcp/src/server.ts",
+      "codebase-index-mcp/src/config/serverVersion.ts",
+      "codebase-index-mcp/src/tools/limits.ts"
     ],
     "test:setup-config": [
       "codebase-index-mcp/scripts/test/test-setup-config.mjs",
@@ -547,7 +595,8 @@
       "codebase-index-mcp/scripts/test/test-unknown-input-honesty.mjs",
       "@dist",
       "codebase-index-mcp/src/tools/handlers/impactHandler.ts",
-      "codebase-index-mcp/src/tools/handlers/searchHandler.ts"
+      "codebase-index-mcp/src/tools/handlers/searchHandler.ts",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:value-contract-impact": [
       "codebase-index-mcp/scripts/test/test-value-contract-impact.mjs",
