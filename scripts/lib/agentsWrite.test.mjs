@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +20,11 @@ import {
   BACKUP_KEEP,
   configureAgent,
   detectAgents,
+  entryRoot,
+  entrySuffixes,
+  isLinkedWorktree,
+  normPath,
+  projectMcpJson,
   readServerEntry,
   refreshServerPath,
   renameEnvKeys,
@@ -235,6 +241,201 @@ test("P4e: refreshServerPath handles opencode's command array and does not regis
   const empty = fileWith({});
   assert.deepEqual(refreshServerPath({ ...agent, configPath: empty }, "postgres-mcp", "D:/n/x.js", "postgres-mcp/dist/index.js"), []);
   assert.deepEqual(readJsonc(empty), {}, "an unregistered server stays unregistered");
+});
+
+// ---- P4e for a bundled server (MCP-ISSUE-139): dist/index.js → dist/bundle/index.js ----
+
+test("entrySuffixes: the current entry first, then the other of dist/index.js and dist/bundle/index.js", () => {
+  assert.deepEqual(entrySuffixes("postgres-mcp", "dist/bundle/index.js"), ["postgres-mcp/dist/bundle/index.js", "postgres-mcp/dist/index.js"]);
+  assert.deepEqual(entrySuffixes("board-mcp", "dist/index.js"), ["board-mcp/dist/index.js", "board-mcp/dist/bundle/index.js"]);
+});
+
+test("entryRoot / normPath: the root a path launches from, case- and slash-insensitive; null for another server", () => {
+  const sfx = entrySuffixes("postgres-mcp", "dist/bundle/index.js");
+  assert.equal(entryRoot("D:\\1.SourceCode\\MCP-Local\\postgres-mcp\\dist\\index.js", sfx), "d:/1.sourcecode/mcp-local");
+  assert.equal(entryRoot("D:/x/postgres-mcp/dist/bundle/index.js", sfx), "d:/x");
+  assert.equal(entryRoot("D:/x/postgres-mcp-fork/dist/index.js", sfx), null);
+  assert.equal(entryRoot(42, sfx), null);
+  assert.equal(normPath("C:\\A\\b.JS"), "c:/a/b.js");
+});
+
+/**
+ * A config shaped like a real ~/.claude.json, with placeholder values: the bundled server at user scope
+ * (plus an environment-suffixed instance), the same server at a project's local scope, unrelated keys
+ * all around, and a same-prefix entry pointing at ANOTHER directory that must not move.
+ */
+function claudeJsonShape(oldRoot) {
+  return {
+    numStartups: 42,
+    autoUpdates: false,
+    mcpServers: {
+      "postgres-mcp": { type: "stdio", command: "node", args: [`${oldRoot}/postgres-mcp/dist/index.js`], env: { POSTGRES_CONNECTION: "placeholder-a", PGSSLMODE: "require" } },
+      "postgres-mcp-prod": { type: "stdio", command: "node", args: [`${oldRoot}/postgres-mcp/dist/index.js`], env: { POSTGRES_ENV_PROD: "placeholder-b" } },
+      "postgres-mcp-fork": { type: "stdio", command: "node", args: [`${oldRoot}/postgres-mcp-fork/dist/index.js`], env: { X: "placeholder-c" } },
+      "sqlserver-mcp": { type: "stdio", command: "node", args: [`${oldRoot}/sqlserver-mcp/dist/index.js`], env: { SQLSERVER_CONNECTION: "placeholder-d" } },
+      "codebase-index": { type: "http", url: "http://127.0.0.1:7341/mcp", headers: { Authorization: "Bearer placeholder-e" } },
+    },
+    projects: {
+      "D:/repo": {
+        allowedTools: [],
+        mcpServers: { "postgres-mcp": { type: "stdio", command: "node", args: [`${oldRoot}/postgres-mcp/dist/index.js`], env: { POSTGRES_CONNECTION: "placeholder-f" } } },
+        hasTrustDialogAccepted: true,
+      },
+    },
+  };
+}
+
+const NEW_ENTRY = "D:/1.SourceCode/mcp-local/postgres-mcp/dist/bundle/index.js";
+const SUFFIXES = entrySuffixes("postgres-mcp", "dist/bundle/index.js");
+
+/** The file text with exactly the listed `[jsonPath, index]` args elements set to NEW_ENTRY. */
+function expectedText(before, edits) {
+  const cfg = JSON.parse(before);
+  for (const keys of edits) {
+    let at = cfg;
+    for (const k of keys) at = at[k];
+    at[0] = NEW_ENTRY;
+  }
+  return JSON.stringify(cfg, null, 2);
+}
+
+test("P4e bundle: user scope — dist/index.js registrations move to the bundle; env and every other key stay byte-identical", () => {
+  const configPath = fileWith(claudeJsonShape("D:/1.SourceCode/mcp-local"));
+  const before = fs.readFileSync(configPath, "utf8");
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES).sort(), ["postgres-mcp", "postgres-mcp-prod"]);
+  const after = fs.readFileSync(configPath, "utf8");
+  assert.equal(after, expectedText(before, [["mcpServers", "postgres-mcp", "args"], ["mcpServers", "postgres-mcp-prod", "args"]]));
+  // Untouched: the local-scope copy (not asked for), the fork in another dir, other servers, http.
+  assert.equal(JSON.parse(after).projects["D:/repo"].mcpServers["postgres-mcp"].args[0], "D:/1.SourceCode/mcp-local/postgres-mcp/dist/index.js");
+  assert.equal(JSON.parse(after).mcpServers["postgres-mcp-fork"].args[0], "D:/1.SourceCode/mcp-local/postgres-mcp-fork/dist/index.js");
+
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES), [], "idempotent");
+});
+
+test("P4e bundle: local scope (projects[...]) moves only that scope's registration, byte-identical otherwise", () => {
+  const configPath = fileWith(claudeJsonShape("D:/1.SourceCode/mcp-local"));
+  const before = fs.readFileSync(configPath, "utf8");
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES, { local: true }), ["postgres-mcp"]);
+  assert.equal(fs.readFileSync(configPath, "utf8"), expectedText(before, [["projects", "D:/repo", "mcpServers", "postgres-mcp", "args"]]));
+});
+
+test("P4e bundle: a repo's .mcp.json moves, byte-identical otherwise", () => {
+  const repo = path.join(tmpRoot, `repo-${n++}`);
+  fs.mkdirSync(repo, { recursive: true });
+  const shape = { mcpServers: { "postgres-mcp": { type: "stdio", command: "node", args: ["C:\\old\\mcp-local\\postgres-mcp\\dist\\index.js"], env: { POSTGRES_CONNECTION: "placeholder-g" } }, other: { command: "x", args: [] } } };
+  fs.writeFileSync(path.join(repo, ".mcp.json"), JSON.stringify(shape, null, 2), "utf8");
+  const agent = { ...projectMcpJson(repo), noBackup: true };
+  const before = fs.readFileSync(agent.configPath, "utf8");
+
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES), ["postgres-mcp"]);
+  assert.equal(fs.readFileSync(agent.configPath, "utf8"), expectedText(before, [["mcpServers", "postgres-mcp", "args"]]));
+});
+
+test("P4e bundle: a path into another directory, or a tsc entry of a server that is not bundled, is left alone", () => {
+  const configPath = fileWith(claudeJsonShape("D:/1.SourceCode/mcp-local"));
+  const before = fs.readFileSync(configPath, "utf8");
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+  // The fork shares the key prefix but launches another directory.
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp-fork", NEW_ENTRY, SUFFIXES), []);
+  // board-mcp style: entry is dist/index.js, so only that suffix — the registration is already current.
+  assert.deepEqual(refreshServerPath(agent, "sqlserver-mcp", "D:/1.SourceCode/mcp-local/sqlserver-mcp/dist/index.js", entrySuffixes("sqlserver-mcp", "dist/index.js")), []);
+  assert.equal(fs.readFileSync(configPath, "utf8"), before, "nothing was rewritten");
+});
+
+/** Bytes and mtime of a file, to prove a call did not write it at all. */
+function stamp(p) {
+  return { text: fs.readFileSync(p, "utf8"), mtimeMs: fs.statSync(p).mtimeMs };
+}
+
+test("P4e bundle: rollback — with the entry back at dist/index.js, a bundle registration moves back, env kept", () => {
+  const root = "D:/1.SourceCode/mcp-local";
+  const configPath = fileWith({ mcpServers: { "postgres-mcp": { type: "stdio", command: "node", args: [`${root}/postgres-mcp/dist/bundle/index.js`], env: { POSTGRES_CONNECTION: "placeholder-r" } } } });
+  const before = fs.readFileSync(configPath, "utf8");
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+  const tscEntry = `${root}/postgres-mcp/dist/index.js`;
+
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", tscEntry, entrySuffixes("postgres-mcp", "dist/index.js")), ["postgres-mcp"]);
+  const cfg = JSON.parse(before);
+  cfg.mcpServers["postgres-mcp"].args[0] = tscEntry;
+  assert.equal(fs.readFileSync(configPath, "utf8"), JSON.stringify(cfg, null, 2));
+});
+
+test("P4e bundle: sameRootOnly (update from a linked worktree) moves this checkout's paths only, and reports old → new", () => {
+  const configPath = fileWith({
+    mcpServers: {
+      "postgres-mcp": { command: "node", args: ["D:/main/postgres-mcp/dist/index.js"], env: { A: "placeholder" } },
+      "postgres-mcp-wt": { command: "node", args: ["D:/wt/postgres-mcp/dist/index.js"], env: { B: "placeholder" } },
+    },
+  });
+  const before = fs.readFileSync(configPath, "utf8");
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+  const moves = [];
+  const target = "D:/wt/postgres-mcp/dist/bundle/index.js";
+
+  const names = refreshServerPath(agent, "postgres-mcp", target, SUFFIXES, { sameRootOnly: true, onMove: (m) => moves.push(m) });
+  assert.deepEqual(names, ["postgres-mcp-wt"], "the main checkout's registration is not pointed at the worktree");
+  assert.deepEqual(moves, [{ name: "postgres-mcp-wt", from: "D:/wt/postgres-mcp/dist/index.js", to: target }]);
+  const cfg = JSON.parse(before);
+  cfg.mcpServers["postgres-mcp-wt"].args[0] = target;
+  assert.equal(fs.readFileSync(configPath, "utf8"), JSON.stringify(cfg, null, 2));
+});
+
+test("P4e bundle: already at the bundle, or the same path in other casing/slashes — no write at all (bytes and mtime)", async () => {
+  const configPath = fileWith({
+    mcpServers: {
+      "postgres-mcp": { command: "node", args: [NEW_ENTRY], env: { A: "placeholder" } },
+      "postgres-mcp-prod": { command: "node", args: [NEW_ENTRY.toUpperCase().split("/").join("\\")], env: { B: "placeholder" } },
+    },
+  });
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+  const before = stamp(configPath);
+  await new Promise((r) => setTimeout(r, 20)); // an mtime change would be visible
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES), []);
+  assert.deepEqual(stamp(configPath), before);
+});
+
+test("P4e bundle: idempotent at local scope and in .mcp.json — the second run writes nothing", async () => {
+  const configPath = fileWith(claudeJsonShape("D:/1.SourceCode/mcp-local"));
+  const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES, { local: true }), ["postgres-mcp"]);
+  const local = stamp(configPath);
+
+  const repo = path.join(tmpRoot, `repo-${n++}`);
+  fs.mkdirSync(repo, { recursive: true });
+  fs.writeFileSync(path.join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { "postgres-mcp": { command: "node", args: ["C:/old/postgres-mcp/dist/index.js"], env: { A: "placeholder" } } } }, null, 2));
+  const mcpJson = { ...projectMcpJson(repo), noBackup: true };
+  assert.deepEqual(refreshServerPath(mcpJson, "postgres-mcp", NEW_ENTRY, SUFFIXES), ["postgres-mcp"]);
+  const project = stamp(mcpJson.configPath);
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(refreshServerPath(agent, "postgres-mcp", NEW_ENTRY, SUFFIXES, { local: true }), []);
+  assert.deepEqual(refreshServerPath(mcpJson, "postgres-mcp", NEW_ENTRY, SUFFIXES), []);
+  assert.deepEqual(stamp(configPath), local);
+  assert.deepEqual(stamp(mcpJson.configPath), project);
+});
+
+test("isLinkedWorktree: false in a main checkout and outside git, true in a linked worktree", () => {
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "ignore" });
+  const main = path.join(tmpRoot, `git-main-${n++}`);
+  fs.mkdirSync(main, { recursive: true });
+  git(main, "init", "-q");
+  git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+  const linked = path.join(tmpRoot, `git-linked-${n++}`);
+  git(main, "worktree", "add", "-q", linked);
+  const outside = path.join(os.tmpdir(), `agents-not-git-${process.pid}`);
+  fs.mkdirSync(outside, { recursive: true });
+  try {
+    assert.equal(isLinkedWorktree(main), false);
+    assert.equal(isLinkedWorktree(linked), true);
+    assert.equal(isLinkedWorktree(outside), false);
+  } finally {
+    git(main, "worktree", "remove", "--force", linked);
+    fs.rmdirSync(outside);
+  }
 });
 
 // ---- detection is redirectable, so nothing above needs the real home ----

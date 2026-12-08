@@ -1,6 +1,7 @@
 // Detect installed code agents and read/write their MCP server config.
 // Generalized from codebase-index-mcp/scripts/setup.mjs (was hardcoded to one server).
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -333,6 +334,55 @@ export function unconfigureAgent(agent, key) {
   return true;
 }
 
+/** The two entries a stdio server can be registered by: the tsc output and its bundle (MCP-ISSUE-139). */
+const SERVER_ENTRIES = ["dist/index.js", "dist/bundle/index.js"];
+
+/**
+ * The path suffixes that identify a registration of the server in `dir` whose manifest entry is
+ * `entry` (POSIX, relative to `dir`): its current entry first, then the other of the two. Both,
+ * whichever is current, so that `mcp:update` moves dist/index.js onto the bundle AND, after a
+ * rollback of the manifest, moves a bundle registration back (else the stale bundle keeps running).
+ * For {@link refreshServerPath}.
+ */
+export function entrySuffixes(dir, entry) {
+  return [entry, ...SERVER_ENTRIES.filter((e) => e !== entry)].map((e) => `${dir}/${e}`);
+}
+
+/** A path as compared here: forward slashes, lower case (Windows paths are case-insensitive). */
+export function normPath(s) {
+  return String(s).replace(/\\/g, "/").toLowerCase();
+}
+
+/**
+ * The root a registration path launches its server from — `arg` minus the matching suffix — or null
+ * when `arg` ends in none of `suffixes` (it launches something else).
+ */
+export function entryRoot(arg, suffixes) {
+  if (typeof arg !== "string") return null;
+  const a = normPath(arg);
+  for (const s of suffixes) {
+    const suffix = `/${normPath(s).replace(/^\/+/, "")}`;
+    if (a.endsWith(suffix)) return a.slice(0, -suffix.length);
+  }
+  return null;
+}
+
+/**
+ * True when `dir` is inside a LINKED git worktree (its git dir differs from the common dir). From a
+ * linked worktree `mcp:update` must not re-point the main checkout's registrations at itself.
+ * False outside git or when git is unavailable.
+ */
+export function isLinkedWorktree(dir) {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], {
+      cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim().split(/\r?\n/);
+    return out.length === 2 && normPath(path.resolve(out[0])) !== normPath(path.resolve(out[1]));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Point each registration of `key` that launches this server's entry from ANOTHER location at
  * `entryPath` instead (P4e). Only that one path element of `args` (or of opencode's `command`
@@ -344,23 +394,37 @@ export function unconfigureAgent(agent, key) {
  * "the same server, somewhere else" — which also keeps the `<key>-*` prefix match from rewriting an
  * entry that merely shares the prefix but launches something else.
  *
+ * `entrySuffix` may be a list: {@link entrySuffixes} adds the entry a server USED to be registered by
+ * (`<dir>/dist/index.js` for a server now registered by its bundle, MCP-ISSUE-139), so the same
+ * update that moves a checkout also moves a registration off the old entry — env untouched, where a
+ * re-install would re-collect it.
+ *
+ * `sameRootOnly` (set by `mcp:update` run from a linked worktree): only a registration whose root —
+ * the path minus the entry suffix — is `entryPath`'s own root moves (dist/index.js ↔ bundle in this
+ * checkout); one launching another checkout is left alone. `onMove({ name, from, to })` is called for
+ * each element rewritten, so the caller can print old → new.
+ *
  * Returns the names of the rewritten entries ([] when nothing needed it, or on failure).
  */
-export function refreshServerPath(agent, key, entryPath, entrySuffix, { local = false } = {}) {
+export function refreshServerPath(agent, key, entryPath, entrySuffix, { local = false, sameRootOnly = false, onMove = null } = {}) {
   let cfg;
   try { cfg = loadConfig(agent.configPath); } catch { return []; }
-  const norm = (s) => String(s).replace(/\\/g, "/").toLowerCase();
-  const suffix = `/${norm(entrySuffix).replace(/^\/+/, "")}`;
-  const want = norm(entryPath);
-  const stale = (a) => typeof a === "string" && norm(a).endsWith(suffix) && norm(a) !== want;
+  const suffixes = Array.isArray(entrySuffix) ? entrySuffix : [entrySuffix];
+  const want = normPath(entryPath);
+  const wantRoot = entryRoot(entryPath, suffixes);
+  const stale = (a) => {
+    const root = entryRoot(a, suffixes);
+    if (root === null || normPath(a) === want) return false;
+    return !sameRootOnly || root === wantRoot;
+  };
 
-  // [{ keys, index }] — the array holding the path, and the element to replace.
+  // [{ keys, index, from }] — the array holding the path, the element to replace, its old value.
   const targets = [];
   for (const { bucket, name, entry } of locateEntries(cfg, key, bucketsFor(cfg, local))) {
     const field = Array.isArray(entry.args) ? "args" : Array.isArray(entry.command) ? "command" : null;
     if (!field) continue;
     entry[field].forEach((a, index) => {
-      if (stale(a)) targets.push({ name, keys: [...bucket, name, field], index });
+      if (stale(a)) targets.push({ name, keys: [...bucket, name, field], index, from: a });
     });
   }
   if (targets.length === 0) return [];
@@ -398,6 +462,7 @@ export function refreshServerPath(agent, key, entryPath, entrySuffix, { local = 
     err(`${agent.name}: the new path for ${names.join(", ")} did not stick in ${agent.configPath} — another process keeps overwriting it.`);
     return [];
   }
+  if (onMove) for (const t of targets) onMove({ name: t.name, from: t.from, to: entryPath });
   return names;
 }
 

@@ -14,6 +14,11 @@
  *
  * This data is what `~/.claude.json` gets written from, so a "tidy-up" here silently rewrites
  * working agent configuration on the next install.
+ *
+ * `entry` is what gets registered, so for every server but board-mcp it is the esbuild bundle,
+ * `dist/bundle/index.js` (codebase-index: its scripts/bundle.mjs; the rest: scripts/bundle-server.mjs).
+ * One file to open instead of hundreds: unbundled, start-up took 7.5–45 s on a loaded machine with an
+ * on-access scanner, past the client's 30 s connect timeout (MCP-ISSUE-124, MCP-ISSUE-139).
  */
 
 import { toPosixPath } from "@mcp/core";
@@ -95,7 +100,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "postgres-mcp",
     displayName: "PostgreSQL MCP",
     dir: "postgres-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only Postgres access with SQL guardrails; gated writes, EF Core migrations and raw-SQL DDL migrations.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -108,7 +113,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "sqlserver-mcp",
     displayName: "SQL Server MCP",
     dir: "sqlserver-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only SQL Server access across catalogs on one instance; gated stored procedures.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -121,7 +126,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "observe-mcp",
     displayName: "OpenObserve MCP",
     dir: "observe-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only log/trace search over OpenObserve for the CommunicationHub backend.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -134,7 +139,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "bitbucket-mcp",
     displayName: "Bitbucket Cloud MCP",
     dir: "bitbucket-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read repositories/pull requests and create PRs on Bitbucket Cloud.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",

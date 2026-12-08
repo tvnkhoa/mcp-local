@@ -16,8 +16,9 @@ npm run contracts:update    # regenerate after an intended change, then commit t
 node scripts/contract-snapshot.mjs --server bitbucket-mcp    # one server
 ```
 
-`contracts:check` requires every server to be built (`dist/index.js`), because it captures from a
-real stdio MCP handshake rather than by reading source.
+`contracts:check` requires every server to be built, because it captures from a real stdio MCP
+handshake rather than by reading source. It boots the manifest `entry`, the entry the installer
+registers: the esbuild bundle `dist/bundle/index.js` for every server but board-mcp (`dist/index.js`).
 
 ## What a failure means
 

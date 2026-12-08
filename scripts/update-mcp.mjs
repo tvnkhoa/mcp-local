@@ -19,11 +19,10 @@
  */
 
 import { execSync } from "node:child_process";
-import path from "node:path";
 import { WORKSPACE_ROOT, deprecatedEnvInUse, serverDirPath, serverEntryPath } from "./lib/manifest.mjs";
 import { toConfigPath } from "./lib/jsonc.mjs";
 import {
-  detectAgents, projectMcpJson, readLocalEntries, readServerEntries, refreshServerPath, renameEnvKeys,
+  detectAgents, entrySuffixes, isLinkedWorktree, projectMcpJson, readLocalEntries, readServerEntries, refreshServerPath, renameEnvKeys,
 } from "./lib/agents.mjs";
 import { installSkill } from "./lib/skills.mjs";
 import { candidateRepos, findPlacements, planPlacement, repoBoundValue } from "./lib/placement.mjs";
@@ -81,10 +80,20 @@ function existingEnv(agents, server) {
  */
 function refreshRegistrations(server, agents) {
   const entry = toConfigPath(serverEntryPath(server));
-  const suffix = toConfigPath(path.relative(WORKSPACE_ROOT, serverEntryPath(server)));
+  // The current entry first, then the other of dist/index.js / dist/bundle/index.js: a registration
+  // moves onto the bundle, and back again after a rollback.
+  const suffixes = entrySuffixes(server.dir, server.entry);
+  // From a linked worktree, re-pointing the main checkout's registrations at this worktree would make
+  // every session run a branch build: only move paths that already launch from this checkout.
+  const sameRootOnly = isLinkedWorktree(WORKSPACE_ROOT);
+  if (sameRootOnly) info(`Linked worktree: only registrations that already launch ${toConfigPath(WORKSPACE_ROOT)} are re-pointed.`);
   for (const { agent, opts } of registrationTargets(server, agents)) {
-    const names = refreshServerPath(agent, server.key, entry, suffix, opts);
-    if (names.length) ok(`${agent.name}${opts.local ? " (local scope)" : ""}: re-pointed ${names.join(", ")} at ${entry}`);
+    const where = `${agent.name}${opts.local ? " (local scope)" : ""}`;
+    refreshServerPath(agent, server.key, entry, suffixes, {
+      ...opts,
+      sameRootOnly,
+      onMove: ({ name, from, to }) => ok(`${where}: re-pointed ${name}: ${toConfigPath(from)} → ${to}`),
+    });
   }
 }
 

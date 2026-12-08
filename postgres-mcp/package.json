@@ -5,8 +5,8 @@
   "type": "module",
   "description": "Read-only PostgreSQL MCP server with SQL guardrails",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.json && node ../scripts/bundle-server.mjs",
+    "start": "node dist/bundle/index.js",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
