@@ -25,24 +25,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * bystander running, and test:scripts hung for 52 min holding the heavy lock).
  */
 const procs = new Set();
-const pids = new Set();
+/** pid -> the moment this test learned it (the runner or the child had just written it): its `lastSeen`. */
+const pids = new Map();
 let since = Date.now();
 function own(proc) {
   procs.add(proc);
   return proc;
+}
+function notePid(pid) {
+  if (Number.isInteger(pid) && pid > 0 && !pids.has(pid)) pids.set(pid, Date.now());
 }
 function reap() {
   for (const proc of procs) {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
     proc.unref();
   }
-  // A bare pid is killed only when provably the one this test started (childTree's own identity rule: it
-  // started inside this test), so a pid reused by another session's process is never touched.
-  const alive = [...pids].filter((pid) => pid > 0 && isAlive(pid));
+  // A bare pid is killed only when the process holding it now started between the test's start and the
+  // moment the test learned that pid (childTree's identity rule, ± START_SLACK_MS). A pid our process left
+  // and another session's process took later started after that moment, so it and its tree are untouched,
+  // green run or red. (Bounding by "now" instead would take any process started during the test: review, 8 Dec.)
+  const alive = [...pids].filter(([pid]) => isAlive(pid));
   if (alive.length > 0) {
     const now = Date.now();
     const table = readTableSync();
-    if (table !== null) killPids(planKills({ roots: alive.map((pid) => ({ pid, spawnedAt: since, lastSeen: now })), table, deadline: now }));
+    if (table !== null) killPids(planKills({ roots: alive.map(([pid, learnedAt]) => ({ pid, spawnedAt: since, lastSeen: learnedAt })), table, deadline: now }));
   }
   procs.clear();
   pids.clear();
@@ -98,13 +104,13 @@ ${then === "exit" ? "process.exit(3);" : then === "finish" ? "await running;" : 
   const ready = await waitFor(() => {
     if (fs.existsSync(grandFile)) {
       const grand = Number(fs.readFileSync(grandFile, "utf8"));
-      if (grand > 0) pids.add(grand);
+      notePid(grand);
     }
     started = readJson(pidsFile);
     return started !== null;
   }, 20_000);
   assert.ok(ready, "the runner started its child and grandchild");
-  for (const key of ["runner", "child", "grandchild", "watcher"]) if (Number.isInteger(started[key])) pids.add(started[key]);
+  for (const key of ["runner", "child", "grandchild", "watcher"]) notePid(started[key]);
   return { proc, ...started };
 }
 
@@ -121,8 +127,11 @@ function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "childtree-"));
 }
 
-/** Resolves when `proc` has exited; rejects after `ms` so a test fails instead of waiting forever. */
-const exited = (proc, ms = 20_000) =>
+/**
+ * Resolves when `proc` has exited; rejects after `ms` so a test fails instead of waiting forever. 30 s: a
+ * runner's exit handler may first wait out a process-table read capped at 20 s (childTree.mjs readTableSync).
+ */
+const exited = (proc, ms = 30_000) =>
   new Promise((resolve, reject) => {
     if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
     const timer = setTimeout(() => reject(new Error(`pid ${String(proc.pid)} did not exit within ${String(ms)} ms`)), ms);
@@ -184,7 +193,8 @@ test("a normal exit: the watchdog exits on its own and kills nothing it was not 
   if (isAlive(r.grandchild)) process.kill(r.grandchild, "SIGKILL");
 });
 
-test("the shell above the runner is killed: the runner kills its tree and exits (orphan stop)", TEST, async () => {
+// Its own waits add up to ~61 s (20 start + 6 + 15 + 10 + 10), above TEST.
+test("the shell above the runner is killed: the runner kills its tree and exits (orphan stop)", { timeout: 90_000 }, async () => {
   const r = await startRunner(tmp(), "wait", null, { viaShell: true });
   // The lineage read is a process-table read (PowerShell on Windows): give it time before the kill.
   await sleep(6_000);
@@ -251,7 +261,7 @@ test("the watchdog kills a registered orphan whose start time matches, with its 
   const orphan = own(spawn(process.execPath, ["-e", `const {spawn}=require("node:child_process");const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});require("node:fs").writeFileSync(${JSON.stringify(grandFile)},String(g.pid));setInterval(()=>{},1000);`], { stdio: "ignore", windowsHide: true }));
   assert.ok(await waitFor(() => Number(fs.existsSync(grandFile) ? fs.readFileSync(grandFile, "utf8") : "") > 0));
   const grandchild = Number(fs.readFileSync(grandFile, "utf8"));
-  pids.add(grandchild);
+  notePid(grandchild);
   await runWatchdog(dir, Date.now(), [{ pid: orphan.pid, spawnedAt }]);
   assert.ok(await waitFor(() => !isAlive(orphan.pid) && !isAlive(grandchild), 3_000), "the matching orphan and its child are killed");
 });
