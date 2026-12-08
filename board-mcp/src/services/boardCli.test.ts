@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { argvOf, call, configFor, SESSION, stubRepo } from "../tools/testSupport.test.js";
-import { createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, readLockPath } from "./boardCli.js";
+import { acquireReadLock, createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, readLockPath, removeLockIfUnchanged } from "./boardCli.js";
 
 const root = stubRepo();
 const config = configFor(root);
@@ -148,14 +148,22 @@ log('START ' + JSON.stringify(argv))
 setTimeout(() => { fs.rmSync(marker, { force: true }); log('END'); console.log('ARGV ' + JSON.stringify(argv)) }, ms)
 `;
 
+/** Every scratch dir the read-lane tests make, removed after the file's tests (plain dirs, no junctions). */
+const scratch: string[] = [];
+test.after(() => {
+  for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
+});
+
 function slowRepo(sleepMs: number): { root: string; lockDir: string; log: () => string[]; setSleep: (ms: number) => void } {
   const root = mkdtempSync(path.join(os.tmpdir(), "board-mcp-slow-"));
+  scratch.push(root);
   const dir = path.join(root, "checks", "board");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "board.mjs"), SLOW_STUB);
   const setSleep = (ms: number) => writeFileSync(path.join(dir, "sleep.json"), JSON.stringify({ ms }));
   setSleep(sleepMs);
   const lockDir = mkdtempSync(path.join(os.tmpdir(), "board-mcp-lock-"));
+  scratch.push(lockDir);
   const logFile = path.join(dir, "log.txt");
   const log = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((l) => l !== "") : []);
   return { root, lockDir, log, setSleep };
@@ -305,4 +313,98 @@ test("a write verb past BOARD_CALL_TIMEOUT_MS is still killed and reported `time
   assert.equal(payload.message, "board.mjs claim did not finish within BOARD_CALL_TIMEOUT_MS and was killed.");
   assert.ok(Date.now() - t0 < 4000, "killed at the write limit, not waited on");
   assert.equal(readdirSync(repo.lockDir).length, 0, "a write takes no read lock");
+});
+
+// --- review round (a914acb7): atomic takeover, generation, deadline, close ---
+
+test("two waiters on one stale lock: exactly one takes it; the other waits for its release", async () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  writeFileSync(lockFile, JSON.stringify({ pid: dead, at: Date.now(), token: "dead" }));
+  const holders: string[] = [];
+  const take = (name: string) => acquireReadLock(lockFile, 600_000, { deadlineMs: 5000 }).then((release) => {
+    holders.push(name);
+    return release;
+  });
+  const a = take("a");
+  const b = take("b");
+  const first = await Promise.race([a, b]);
+  await sleepMs(500);
+  assert.equal(holders.length, 1, `both took the lock: ${holders.join(",")}`);
+  first();
+  const second = await (holders[0] === "a" ? b : a);
+  assert.equal(holders.length, 2);
+  second();
+  assert.ok(!existsSync(lockFile));
+  assert.deepEqual(readdirSync(repo.lockDir), [], "no .gone file left behind");
+});
+
+test("removeLockIfUnchanged never deletes a lock that is not the one judged", () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const fresh = JSON.stringify({ pid: process.pid, at: Date.now(), token: "fresh" });
+  writeFileSync(lockFile, fresh);
+  assert.equal(removeLockIfUnchanged(lockFile, JSON.stringify({ pid: 1, at: 0, token: "stale" })), false);
+  assert.equal(readFileSync(lockFile, "utf8"), fresh);
+  assert.equal(removeLockIfUnchanged(lockFile, fresh), true);
+  assert.ok(!existsSync(lockFile));
+});
+
+test("a read after a write does not join a read run started before it", async () => {
+  const repo = slowRepo(600);
+  const cfg = configFor(repo.root, { readWaitMs: 10_000, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const before = call(cfg, "status", {}, run);
+  await until(() => repo.log().some((l) => l.startsWith("START")));
+  // The write itself runs outside the lane (no lock), so give it a stub run of its own.
+  void run(["claim", "screen--x"]);
+  const after = call(cfg, "status", {}, run);
+  const [b, a] = await Promise.all([before, after]);
+  assert.equal(b.payload.ok, true);
+  assert.equal(a.payload.ok, true);
+  assert.equal(repo.log().filter((l) => l.startsWith("START [\"status")).length, 2, repo.log().join("\n"));
+});
+
+test("a wait on a live holder's lock gives up at BOARD_READ_TIMEOUT_MS (upstream_error, never forever)", async () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  // A live holder that keeps its lock fresh: never stale, so only the deadline ends the wait.
+  const refresh = () => writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: "live" }));
+  refresh();
+  const keep = setInterval(refresh, 100);
+  try {
+    const cfg = configFor(repo.root, { readWaitMs: 5000, readTimeoutMs: 700 });
+    const t0 = Date.now();
+    const { isError, payload } = await call(cfg, "status", {}, createBoardRunner(cfg, { lockDir: repo.lockDir }));
+    assert.equal(isError, true);
+    assert.equal(payload.code, "upstream_error");
+    assert.match(payload.detail, /read lock/);
+    assert.ok(Date.now() - t0 < 4000);
+    assert.equal(repo.log().length, 0, "nothing ran");
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test("close(): the read run is killed, the lock freed, waiting calls answered, later calls refused", async () => {
+  const repo = slowRepo(10_000);
+  const cfg = configFor(repo.root, { readWaitMs: 20_000, readTimeoutMs: 30_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const pending = call(cfg, "status", {}, run);
+  const queued = call(cfg, "next", {}, run);
+  await until(() => repo.log().some((l) => l.startsWith("START")) && existsSync(lockFile));
+  const t0 = Date.now();
+  run.close();
+  const [p, q] = await Promise.all([pending, queued]);
+  assert.ok(Date.now() - t0 < 5000, "answered at once, not after the 10 s run");
+  assert.equal(p.isError, true);
+  assert.equal(q.isError, true);
+  await until(() => !existsSync(lockFile), 3000);
+  assert.ok(!repo.log().includes("END"), "the run was killed");
+  assert.equal(repo.log().filter((l) => l.startsWith("START")).length, 1, "the queued read never started");
+  const later = await call(cfg, "left", {}, run);
+  assert.equal(later.isError, true);
+  assert.match(later.payload.detail, /transport closed/);
 });

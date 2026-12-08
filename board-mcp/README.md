@@ -128,7 +128,8 @@ Every board tool answers `{ ok, json?, text, refused?, why?, hint? }`:
   a cold history cache (63 s alone, > 120 s with three at once); the run is not killed but goes on in
   the background up to `BOARD_READ_TIMEOUT_MS` (default and cap 600 s → `timeout`). Call the same
   tool again after `retryAfterSec`: it joins the run, or returns its result, kept 120 s (a write
-  through this server drops it).
+  through this server drops it). The kept result is per process: a write by another session's
+  board-mcp, or by the CLI, does not drop it, so a retry may answer up to 120 s stale.
 - `status` with `unit` adds `unitFile`: the **raw** `checks/board/units/<id>.json`. Raw only —
   phase, waits and claims are what `text` says; deriving them here would duplicate `rules.mjs`.
 
@@ -139,7 +140,10 @@ server process: an identical argv joins the run in flight, any other read queues
 read run at a time). Across board-mcp processes — one per Claude session on stdio — a lock file
 `<os.tmpdir()>/board-mcp-read-<sha256(BOARD_REPO_ROOT)[:16]>.lock` lets one read run at a time per
 repo; a second process waits on it (answering `warming` past its wait) and then runs on the warm
-cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS`, is taken over.
+cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS`, is taken over: the
+file is renamed aside and removed only if it is still the lock judged stale, so two waiters never
+both take it. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`). When
+the client goes (stdin ends) the lane is closed: the read run is killed and the lock freed.
 Nothing is written into `BOARD_REPO_ROOT`. Writes take neither the lane nor the lock.
 
 ### `--json` — waiting on wec.aria

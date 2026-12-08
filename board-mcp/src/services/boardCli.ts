@@ -20,20 +20,21 @@
  *   - an identical argv joins the run in flight; other reads queue behind it (one read at a time);
  *   - across board-mcp processes, one read run at a time per BOARD_REPO_ROOT, through a lock file
  *     under os.tmpdir() (never inside the repo). A lock whose holder pid is dead, or older than the
- *     read cap, is taken over.
+ *     read cap, is taken over — atomically (`removeLockIfUnchanged`). A wait on a live holder gives
+ *     up at the read cap; closing the transport aborts it, kills the read run and frees the lock.
  * A write drops every kept read result: a status read before it is no longer the board.
  */
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { err, ok, timeoutError, upstreamError, type PlatformError, type Result } from "@mcp/core";
 
 import { boardCliPath, readLimits, type BoardConfig } from "../config/index.js";
-import type { BoardResult, BoardRun, BoardRunner } from "../types/index.js";
+import type { BoardResult, BoardRun, ClosableBoardRunner, RunOptions } from "../types/index.js";
 
 /** stdout/stderr cap per run. `status` over ~40 units prints well under 1 MiB. */
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -58,7 +59,14 @@ export const READ_RESULT_KEEP_MS = 120_000;
 export const LOCK_POLL_MS = 200;
 
 /** One execFile run of board.mjs, killed past `timeoutMs`. Never rejects. */
-function execBoard(cli: string, args: readonly string[], config: BoardConfig, options: RunnerOptions, timeoutMs: number): Promise<BoardRun> {
+function execBoard(
+  cli: string,
+  args: readonly string[],
+  config: BoardConfig,
+  options: RunnerOptions,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<BoardRun> {
   return new Promise<BoardRun>((resolve) => {
     execFile(
       process.execPath,
@@ -66,6 +74,8 @@ function execBoard(cli: string, args: readonly string[], config: BoardConfig, op
       {
         cwd: config.repoRoot,
         ...(options.env === undefined ? {} : { env: options.env }),
+        // Reads only: the transport closed, so the run is killed (a write never gets a signal).
+        ...(signal === undefined ? {} : { signal }),
         timeout: timeoutMs,
         killSignal: "SIGTERM",
         maxBuffer: MAX_OUTPUT_BYTES,
@@ -96,15 +106,16 @@ function execBoard(cli: string, args: readonly string[], config: BoardConfig, op
   });
 }
 
-export function createBoardRunner(config: BoardConfig, options: RunnerOptions = {}): BoardRunner {
+export function createBoardRunner(config: BoardConfig, options: RunnerOptions = {}): ClosableBoardRunner {
   const cli = boardCliPath(config);
-  const lane = createReadLane(config, options, (args, timeoutMs) => execBoard(cli, args, config, options, timeoutMs));
-  return (args, runOptions) => {
+  const lane = createReadLane(config, options, (args, timeoutMs, signal) => execBoard(cli, args, config, options, timeoutMs, signal));
+  const runner = (args: readonly string[], runOptions?: RunOptions): Promise<BoardRun> => {
     if (runOptions?.read === true) return lane.run(args);
     // A write: exactly as before this lane existed — its own timeout, no queue, no lock.
     lane.invalidate();
     return execBoard(cli, args, config, options, config.callTimeoutMs);
   };
+  return Object.assign(runner, { close: () => lane.close() });
 }
 
 // --- read lane (BM-1, BM-2) ----------------------------------------------------
@@ -119,8 +130,10 @@ interface Flight {
 
 export interface ReadLane {
   run(args: readonly string[]): Promise<BoardRun>;
-  /** A write happened: no kept read result may answer a later call. */
+  /** A write happened: no kept read result, and no read run started before it, may answer a later call. */
   invalidate(): void;
+  /** The transport closed: stop waiting, kill the read run, release the lock, drop the queue. */
+  close(): void;
 }
 
 /** The cross-process lock file for this repo root: one name per root, however it is spelled. */
@@ -142,55 +155,133 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** The holder is gone (dead pid) or has held past the read cap: the lock may be taken over. */
-export function lockIsStale(lockFile: string, staleAfterMs: number, now = Date.now()): boolean {
-  let body: { pid?: unknown; at?: unknown } = {};
+/** The file's text, or null when it cannot be read (missing, or mid-delete on Windows). */
+function readBody(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The lock's raw text when it is stale — its holder pid is dead, or it is older than
+ * `staleAfterMs` — else null. The text is what a takeover must still find before it removes it.
+ */
+function staleBody(lockFile: string, staleAfterMs: number, now = Date.now()): string | null {
   let mtime: number;
   try {
     mtime = statSync(lockFile).mtimeMs;
-    body = JSON.parse(readFileSync(lockFile, "utf8")) as typeof body;
   } catch {
-    // Unreadable or half-written: judge it by age alone (a missing file is not stale; the open retries).
-    try {
-      return now - statSync(lockFile).mtimeMs > staleAfterMs;
-    } catch {
-      return false;
-    }
+    return null; // gone (or mid-delete): not stale, the open retries
   }
-  if (typeof body.pid === "number" && !pidAlive(body.pid)) return true;
+  const raw = readBody(lockFile);
+  if (raw === null) return null;
+  let body: { pid?: unknown; at?: unknown } = {};
+  try {
+    body = JSON.parse(raw) as typeof body;
+  } catch {
+    // Half-written: judged by age alone.
+  }
+  if (typeof body.pid === "number" && !pidAlive(body.pid)) return raw;
   const at = typeof body.at === "number" ? body.at : mtime;
-  return now - at > staleAfterMs;
+  return now - at > staleAfterMs ? raw : null;
 }
 
+/** The holder is gone (dead pid) or has held past the read cap: the lock may be taken over. */
+export function lockIsStale(lockFile: string, staleAfterMs: number, now = Date.now()): boolean {
+  return staleBody(lockFile, staleAfterMs, now) !== null;
+}
+
+/**
+ * Remove `lockFile` only while it still holds `expected`. The file is renamed aside first (atomic)
+ * and its text checked there: a lock someone took between the check and the rename is linked back
+ * (link refuses to overwrite) rather than deleted. Used for a stale takeover AND for a holder's own
+ * release, so neither can delete a lock that is no longer the one it judged. True when removed.
+ */
+export function removeLockIfUnchanged(lockFile: string, expected: string): boolean {
+  if (readBody(lockFile) !== expected) return false;
+  const aside = `${lockFile}.${randomUUID()}.gone`;
+  try {
+    renameSync(lockFile, aside);
+  } catch {
+    return false; // gone already, or busy (Windows): the caller's next look decides
+  }
+  if (readBody(aside) === expected) {
+    try {
+      unlinkSync(aside);
+    } catch {
+      // A leftover .gone file holds no lock.
+    }
+    return true;
+  }
+  try {
+    linkSync(aside, lockFile);
+  } catch {
+    // EEXIST: a third process created a lock in that instant; it holds it.
+  }
+  try {
+    unlinkSync(aside);
+  } catch {
+    // As above.
+  }
+  return false;
+}
+
+/** Lock files this process holds, released synchronously on exit (a crash or a hard exit skips `finally`). */
+const held = new Map<string, string>();
+let exitHookInstalled = false;
+function trackHeld(lockFile: string, body: string | undefined): void {
+  if (body === undefined) held.delete(lockFile);
+  else held.set(lockFile, body);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", () => {
+      for (const [file, text] of held) removeLockIfUnchanged(file, text);
+    });
+  }
+}
+
+export interface AcquireOptions {
+  /** Give up after this long waiting on a live holder (default: staleAfterMs). */
+  readonly deadlineMs?: number;
+  /** Abort the wait (the transport closed). */
+  readonly signal?: AbortSignal;
+}
+
+/** Thrown when the wait for another process's read lock passes its deadline. */
+export class ReadLockTimeout extends Error {}
+
 /** Take the cross-process read lock, waiting while a live holder has it. Returns the release. */
-export async function acquireReadLock(lockFile: string, staleAfterMs: number): Promise<() => void> {
-  const token = randomUUID();
+export async function acquireReadLock(lockFile: string, staleAfterMs: number, options: AcquireOptions = {}): Promise<() => void> {
+  const body = JSON.stringify({ pid: process.pid, at: Date.now(), token: randomUUID() });
+  const deadline = Date.now() + (options.deadlineMs ?? staleAfterMs);
   for (;;) {
+    if (options.signal?.aborted === true) throw new Error("the read lane was closed");
     try {
       const fd = openSync(lockFile, "wx");
       try {
-        writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), token }));
+        writeSync(fd, body);
       } finally {
         closeSync(fd);
       }
+      trackHeld(lockFile, body);
       return () => {
-        try {
-          const body = JSON.parse(readFileSync(lockFile, "utf8")) as { token?: unknown };
-          if (body.token === token) unlinkSync(lockFile);
-        } catch {
-          // Already gone, or taken over as stale: nothing of ours to remove.
-        }
+        trackHeld(lockFile, undefined);
+        removeLockIfUnchanged(lockFile, body);
       };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      // EPERM / EBUSY on Windows: the old lock is mid-delete — as good as held; look again.
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EBUSY") throw e;
     }
-    if (lockIsStale(lockFile, staleAfterMs)) {
-      try {
-        unlinkSync(lockFile);
-      } catch {
-        // Another waiter took it over first; the next open decides.
-      }
+    const stale = staleBody(lockFile, staleAfterMs);
+    if (stale !== null) {
+      removeLockIfUnchanged(lockFile, stale);
       continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new ReadLockTimeout(`another board-mcp process held the read lock (${path.basename(lockFile)}) past BOARD_READ_TIMEOUT_MS.`);
     }
     await sleep(LOCK_POLL_MS);
   }
@@ -199,7 +290,7 @@ export async function acquireReadLock(lockFile: string, staleAfterMs: number): P
 export function createReadLane(
   config: BoardConfig,
   options: RunnerOptions,
-  exec: (args: readonly string[], timeoutMs: number) => Promise<BoardRun>
+  exec: (args: readonly string[], timeoutMs: number, signal: AbortSignal) => Promise<BoardRun>
 ): ReadLane {
   const { waitMs, timeoutMs } = readLimits(config);
   const lockFile = readLockPath(config.repoRoot, options.lockDir);
@@ -207,16 +298,21 @@ export function createReadLane(
   const kept = new Map<string, { readonly run: BoardRun; readonly at: number }>();
   let queue: Promise<unknown> = Promise.resolve();
   let generation = 0;
+  const closing = new AbortController();
+
+  const closedRun = (): BoardRun => ({ exitCode: null, stdout: "", stderr: "read lane: the server's transport closed.", timedOut: false });
 
   const start = (key: string, args: readonly string[]): Flight => {
     const runOnce = async (): Promise<BoardRun> => {
+      if (closing.signal.aborted) return closedRun();
       let release: (() => void) | undefined;
       try {
         // A lock held past the read cap is a dead or stuck holder; ours is killed at the same cap.
-        release = await acquireReadLock(lockFile, timeoutMs);
-        const run = await exec(args, timeoutMs);
+        release = await acquireReadLock(lockFile, timeoutMs, { deadlineMs: timeoutMs, signal: closing.signal });
+        const run = await exec(args, timeoutMs, closing.signal);
         return run.timedOut ? { ...run, timeoutVar: "BOARD_READ_TIMEOUT_MS" } : run;
       } catch (e) {
+        if (closing.signal.aborted) return closedRun();
         return { exitCode: null, stdout: "", stderr: `read lane: ${(e as Error).message}`, timedOut: false };
       } finally {
         release?.();
@@ -226,7 +322,7 @@ export function createReadLane(
     queue = promise;
     const flight: Flight = { promise, startedAt: new Date().toISOString(), generation, warned: false };
     void promise.then((run) => {
-      inFlight.delete(key);
+      if (inFlight.get(key) === flight) inFlight.delete(key);
       if (flight.warned && flight.generation === generation) kept.set(key, { run, at: Date.now() });
     });
     inFlight.set(key, flight);
@@ -235,11 +331,18 @@ export function createReadLane(
 
   return {
     invalidate() {
+      // The generation is part of every key: a read after this write cannot join a run from before it.
       generation += 1;
       kept.clear();
     },
+    close() {
+      closing.abort();
+      kept.clear();
+      inFlight.clear();
+    },
     async run(args) {
-      const key = JSON.stringify(args);
+      if (closing.signal.aborted) return closedRun();
+      const key = `${generation}\u0000${JSON.stringify(args)}`;
       const now = Date.now();
       for (const [k, v] of kept) if (now - v.at > READ_RESULT_KEEP_MS) kept.delete(k);
       const hit = kept.get(key);

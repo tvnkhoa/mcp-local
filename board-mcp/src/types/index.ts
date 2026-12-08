@@ -30,6 +30,9 @@ export interface RunOptions {
 /** Runs board.mjs with an args ARRAY (never a shell). Injected so tests can stub it. */
 export type BoardRunner = (args: readonly string[], options?: RunOptions) => Promise<BoardRun>;
 
+/** The server's runner: a BoardRunner that can be closed when the transport goes (stops the read lane). */
+export type ClosableBoardRunner = BoardRunner & { close(): void };
+
 /**
  * What every board tool returns.
  *
