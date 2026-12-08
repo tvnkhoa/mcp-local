@@ -220,7 +220,7 @@ for (const dir of ["middleware", "repositories", "resources", "services/indexing
     assert.equal(out.status, 0, `git ${args.join(" ")}: ${out.stderr}`);
     return out.stdout.trim();
   };
-  const SERVER = "codebase-index-mcp/src/server.ts";
+  const SERVER = "codebase-index-mcp/src/config/envConfig.ts";
   const HUB = "codebase-index-mcp/src/middleware/freshness.ts";
   const NEW = "scripts/new-thing.mjs";
   for (const rel of [SERVER, HUB, NEW]) {
