@@ -142,18 +142,43 @@ test("CLI: a run with sampling off is still recorded — class, declared cost, d
   assert.equal(row.repo, expectedRepo);
 });
 
-test("CLI end to end: the whole tree's peak working set is sampled, including a detached grandchild that allocates after its parent exited; history prints it", { skip: noSampler }, async () => {
+test("CLI end to end: the whole tree's peak working set is sampled, including a detached grandchild that allocates after its parent exited; history prints it", { skip: noSampler }, async (t) => {
   const lockPath = tempLock();
-  // A (the command) spawns B and waits 12 s. B spawns C detached and exits after 5 s: it must be seen by
-  // a sample before it exits, so the helper is pre-built in a scratch cache (no compile in the run's
-  // start-up) and the test checks that precondition. C allocates 300 MB only at 7 s — after B is gone —
-  // and holds it 3 s.
+  // A (the command) waits for the sampler's first sample, then spawns B and waits 12 s. B spawns C detached
+  // and exits after 5 s: it must be seen by a sample before it exits. C allocates 300 MB only at 7 s —
+  // after B is gone — and holds it 3 s. The helper is pre-built in a scratch cache (no compile in the
+  // run's start-up).
+  // Row 4 (2026-12-08): A used to spawn B at once and the test asserted the first sample came within
+  // 4.5 s. Under load the sampler's PowerShell start-up alone took longer (11-17 gate 5: first sample at
+  // 4623 ms, red). The claim is what the sampler sees, not how fast PowerShell starts, so A now starts B
+  // only once the run's sample file (named in A's holder slot) holds a sample — B's whole 5 s then lies
+  // inside the sampling — and reports how long that took.
   const cache = scratchDir("heavy-lock-cache-");
   const env = cleanEnv(lockPath, { MCP_HEAVY_LOCK_SAMPLE: "on", MCP_HEAVY_LOCK_SAMPLE_MS: "250", MCP_HEAVY_LOCK_SAMPLER_CACHE: cache });
   sampleTables([""], { root: 1, env });
   const c = "setTimeout(() => { globalThis.b = Buffer.alloc(300 * 1024 * 1024, 1); setTimeout(() => {}, 3000); }, 7000);";
   const b = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(c)}], { detached: true, stdio: "ignore" }).unref(); setTimeout(() => {}, 5000);`;
-  const a = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(b)}], { stdio: "ignore" }); setTimeout(() => process.exit(7), 12000);`;
+  const markFile = path.join(path.dirname(lockPath), "b-started.json");
+  const a = `const fs = require("node:fs"), path = require("node:path");
+const holders = process.env.MCP_HEAVY_LOCK_PATH + ".holders";
+const t0 = Date.now();
+const sampled = () => {
+  try {
+    for (const name of fs.readdirSync(holders)) {
+      if (!name.endsWith(".json")) continue;
+      const file = JSON.parse(fs.readFileSync(path.join(holders, name), "utf8")).sampleFile;
+      if (file && JSON.parse(fs.readFileSync(file, "utf8")).sampling.samples >= 1) return true;
+    }
+  } catch {}
+  return false;
+};
+(function wait() {
+  const seen = sampled();
+  if (!seen && Date.now() - t0 < 60000) return void setTimeout(wait, 50);
+  fs.writeFileSync(${JSON.stringify(markFile)}, JSON.stringify({ sampledBeforeB: seen, waitedMs: Date.now() - t0 }));
+  require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(b)}], { stdio: "ignore" });
+  setTimeout(() => process.exit(7), 12000);
+})();`;
   const scriptFile = path.join(path.dirname(lockPath), "a.js");
   fs.writeFileSync(scriptFile, a);
   const r = spawnSync(process.execPath, [CLI, "--class", "probe", "--ram-mb", "500", "--", "node", scriptFile], { cwd: REPO_ROOT, env, encoding: "utf8", timeout: 90_000 });
@@ -166,7 +191,10 @@ test("CLI end to end: the whole tree's peak working set is sampled, including a 
   assert.equal(row.sampling.intervalMs, 250);
   assert.equal(row.sampling.helper, "cached");
   assert.ok(row.sampling.samples >= 10, `samples ${String(row.sampling.samples)}`);
-  assert.ok(row.sampling.firstSampleAfterMs < 4_500, `precondition: first sample after ${String(row.sampling.firstSampleAfterMs)} ms, B (5 s) may not have been seen`);
+  const mark = JSON.parse(fs.readFileSync(markFile, "utf8"));
+  t.diagnostic(`first sample after ${String(row.sampling.firstSampleAfterMs)} ms; B started after ${String(mark.waitedMs)} ms; ${String(row.sampling.samples)} samples`);
+  assert.equal(mark.sampledBeforeB, true, `precondition: no sample within ${String(mark.waitedMs)} ms of the command's start, so B may not have been seen`);
+  assert.ok(Number.isFinite(row.sampling.firstSampleAfterMs), `first sample after ${String(row.sampling.firstSampleAfterMs)} ms (B started after ${String(mark.waitedMs)} ms)`);
   assert.ok(row.peakMb >= 300, `peak ${String(row.peakMb)} MB: the detached grandchild was not counted after its parent exited`);
   assert.ok(row.peakTop.some((p) => /^node/i.test(p.name) && p.mb >= 290), JSON.stringify(row.peakTop));
   // The sampler ends with the run: its PowerShell helper is gone too.
