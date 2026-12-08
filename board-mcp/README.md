@@ -144,7 +144,8 @@ repo; a second process waits on it (answering `warming` past its wait) and then 
 cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS` plus 30 s, is taken
 over: a waiter takes `<lock>.takeover` (create-exclusive), checks the lock is still the one it judged
 stale and deletes it, all inside that guard, so however many waiters race, one holds the lock at a
-time. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`); a stale lock
+time. The guard names its pid: a dead holder's guard is broken at once, a live one's only after
+60 s, and only if it is still the guard judged. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`); a stale lock
 that cannot be deleted (ACL, antivirus) is polled, not spun on, until then. When the client goes
 (stdin ends) the lane is closed: the read run is killed and the lock freed.
 On Windows a server killed hard does not take its board.mjs child with it: the lock goes stale

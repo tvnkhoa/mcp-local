@@ -198,38 +198,78 @@ export function lockIsStale(lockFile: string, staleAfterMs: number, now = Date.n
   return staleBody(lockFile, staleAfterMs, now) !== null;
 }
 
-/** A takeover guard older than this belongs to a process that died inside the (synchronous, sub-ms) check+remove. */
-export const TAKEOVER_GUARD_STALE_MS = 5_000;
+/**
+ * A takeover guard whose holder pid is alive is broken only after this long. The section it guards
+ * is synchronous and sub-millisecond, so a guard this old is a hung holder. A dead holder's guard
+ * (or one naming this process — every section here is synchronous, so it is a leftover) is broken at once.
+ */
+export const TAKEOVER_GUARD_STALE_MS = 60_000;
+
+/** The guard's raw text when it may be broken (holder dead, or held past TAKEOVER_GUARD_STALE_MS), else null. */
+export function staleGuardBody(guard: string, now = Date.now()): string | null {
+  let mtime: number;
+  try {
+    mtime = statSync(guard).mtimeMs;
+  } catch {
+    return null;
+  }
+  const raw = readBody(guard);
+  if (raw === null) return null;
+  let pid: unknown;
+  try {
+    pid = (JSON.parse(raw) as { pid?: unknown }).pid;
+  } catch {
+    // Half-written: judged by age alone.
+  }
+  if (typeof pid === "number" && (pid === process.pid || !pidAlive(pid))) return raw;
+  return now - mtime > TAKEOVER_GUARD_STALE_MS ? raw : null;
+}
 
 /**
- * Take `<lockFile>.takeover` (open 'wx') for one synchronous check+remove, or null when another
- * process has it. A guard past TAKEOVER_GUARD_STALE_MS is removed (its holder died mid-section)
- * and null returned: the caller looks again on its next poll.
+ * Delete the guard only if it still holds `judged`: re-read right before the unlink, so a waiter
+ * that judged an old guard stale never deletes the fresh guard another waiter took since.
+ */
+export function breakGuardIfUnchanged(guard: string, judged: string): boolean {
+  if (readBody(guard) !== judged) return false;
+  try {
+    unlinkSync(guard);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Take `<lockFile>.takeover` (open 'wx', body {pid, token}) for one synchronous check+remove, or
+ * null when another process has it. A stale guard is broken (`breakGuardIfUnchanged`) and null
+ * returned: the caller looks again on its next poll.
  */
 function tryTakeoverGuard(lockFile: string): (() => void) | null {
   const guard = `${lockFile}.takeover`;
-  const token = randomUUID();
+  const body = JSON.stringify({ pid: process.pid, token: randomUUID() });
+  let fd: number;
   try {
-    const fd = openSync(guard, "wx");
-    try {
-      writeSync(fd, token);
-    } finally {
-      closeSync(fd);
-    }
+    fd = openSync(guard, "wx");
   } catch {
+    const judged = staleGuardBody(guard);
+    if (judged !== null) breakGuardIfUnchanged(guard, judged);
+    return null;
+  }
+  try {
+    writeSync(fd, body);
+  } catch {
+    // Our own guard, half-written: never leave it behind.
+    closeSync(fd);
     try {
-      if (Date.now() - statSync(guard).mtimeMs > TAKEOVER_GUARD_STALE_MS) unlinkSync(guard);
+      unlinkSync(guard);
     } catch {
-      // Gone already, or mid-delete: the next look decides.
+      // It names no pid; it goes stale by age.
     }
     return null;
   }
+  closeSync(fd);
   return () => {
-    try {
-      if (readBody(guard) === token) unlinkSync(guard);
-    } catch {
-      // A guard left behind goes stale in TAKEOVER_GUARD_STALE_MS.
-    }
+    breakGuardIfUnchanged(guard, body);
   };
 }
 
@@ -281,8 +321,8 @@ export interface AcquireOptions {
 /** Thrown when the wait for another process's read lock passes its deadline. */
 export class ReadLockTimeout extends Error {}
 
-/** How long a holder's release keeps trying when the takeover guard is busy. */
-const RELEASE_TRY_MS = 2_000;
+/** How long a holder's release keeps trying when the takeover guard is busy: past the guard's own break. */
+const RELEASE_TRY_MS = TAKEOVER_GUARD_STALE_MS + 1_000;
 
 /**
  * Take the cross-process read lock, waiting while a live holder has it. Returns the release.
@@ -307,14 +347,29 @@ export async function acquireReadLock(lockFile: string, staleAfterMs: number, op
     if (fd !== undefined) {
       try {
         writeSync(fd, body);
-      } finally {
+      } catch (e) {
+        // Our own lock, half-written: remove it rather than leave an empty lock to go stale.
         closeSync(fd);
+        try {
+          unlinkSync(lockFile);
+        } catch {
+          // Judged by age alone, as a half-written lock is.
+        }
+        throw e;
       }
+      closeSync(fd);
       trackHeld(lockFile, body);
       return async () => {
-        trackHeld(lockFile, undefined);
         const until = Date.now() + RELEASE_TRY_MS;
-        while (readBody(lockFile) === body && !removeLockIfUnchanged(lockFile, body) && Date.now() < until) await sleep(20);
+        for (;;) {
+          if (readBody(lockFile) !== body || removeLockIfUnchanged(lockFile, body)) {
+            trackHeld(lockFile, undefined);
+            return;
+          }
+          // Still ours and not removed: stays in `held`, so the exit hook tries again.
+          if (Date.now() >= until) return;
+          await sleep(20);
+        }
       };
     }
     const stale = staleBody(lockFile, staleAfterMs);

@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { argvOf, call, configFor, SESSION, stubRepo } from "../tools/testSupport.test.js";
-import { acquireReadLock, createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, ReadLockTimeout, readLockPath, removeLockIfUnchanged } from "./boardCli.js";
+import {
+  acquireReadLock,
+  breakGuardIfUnchanged,
+  createBoardRunner,
+  interpretRun,
+  lockIsStale,
+  parseJsonOutput,
+  ReadLockTimeout,
+  readLockPath,
+  removeLockIfUnchanged,
+  staleGuardBody
+} from "./boardCli.js";
 
 const root = stubRepo();
 const config = configFor(root);
@@ -295,7 +306,7 @@ test("a write drops the kept read results: the next read runs again", async () =
   assert.equal(claim.payload.ok, true, JSON.stringify(claim.payload));
   // The kept result is gone: this read starts a run of its own (answered at once or after a retry).
   let after = await call(cfg, "status", {}, run);
-  for (let i = 0; i < 50 && after.payload.warming === true; i += 1) {
+  for (let i = 0; i < 150 && after.payload.warming === true; i += 1) {
     await sleepMs(100);
     after = await call(cfg, "status", {}, run);
   }
@@ -337,7 +348,7 @@ fs.rmSync(path.join(dir, 'holder'), { force: true })
 await release()
 `;
 
-test("three processes on one stale lock: at most one holder at any time, and each gets it in turn", async () => {
+test("three processes on one stale lock: at most one holder at any time, and each gets it in turn", { timeout: 60_000 }, async () => {
   const repo = slowRepo(0);
   const lockFile = readLockPath(repo.root, repo.lockDir);
   const dir = path.join(repo.root, "race");
@@ -368,6 +379,41 @@ test("three processes on one stale lock: at most one holder at any time, and eac
   }
   assert.deepEqual(new Set(log.filter((l) => l.startsWith("IN")).map((l) => l.slice(3))), new Set(["a", "b", "c"]));
   assert.deepEqual(readdirSync(repo.lockDir), [], "no lock, no takeover guard left");
+});
+
+test("takeover guard: a dead holder's is broken at once, a live holder's is kept at 10 s, and a guard is re-read before its delete", { timeout: 30_000 }, () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const guard = `${lockFile}.takeover`;
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  const staleLock = JSON.stringify({ pid: dead, at: Date.now(), token: "dead" });
+  writeFileSync(lockFile, staleLock);
+  // 1. A guard left by a holder that died inside the section: broken on the first look.
+  writeFileSync(guard, JSON.stringify({ pid: dead, token: "g-dead" }));
+  assert.equal(removeLockIfUnchanged(lockFile, staleLock), false, "the guard was busy on this look");
+  assert.ok(!existsSync(guard), "a dead holder's guard is broken at once");
+  assert.equal(removeLockIfUnchanged(lockFile, staleLock), true);
+  // 2. A live holder's guard, 10 s old: never deleted (only past TAKEOVER_GUARD_STALE_MS).
+  const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore", windowsHide: true });
+  try {
+    const liveGuard = JSON.stringify({ pid: live.pid, token: "g-live" });
+    writeFileSync(guard, liveGuard);
+    const tenAgo = new Date(Date.now() - 10_000);
+    utimesSync(guard, tenAgo, tenAgo);
+    writeFileSync(lockFile, staleLock);
+    assert.equal(removeLockIfUnchanged(lockFile, staleLock), false);
+    assert.equal(readFileSync(guard, "utf8"), liveGuard, "a live holder's guard is kept");
+    assert.ok(existsSync(lockFile), "and the lock it guards is untouched");
+    // 3. Judged stale, then replaced by a fresh guard before the delete: the fresh one stays.
+    writeFileSync(guard, JSON.stringify({ pid: dead, token: "g-old" }));
+    const judged = staleGuardBody(guard);
+    assert.notEqual(judged, null);
+    writeFileSync(guard, liveGuard);
+    assert.equal(breakGuardIfUnchanged(guard, judged as string), false);
+    assert.equal(readFileSync(guard, "utf8"), liveGuard, "the fresh guard is never deleted");
+  } finally {
+    live.kill();
+  }
 });
 
 test("a stale lock that cannot be removed is waited on (the event loop keeps turning) and the wait ends at its deadline", async () => {
@@ -456,7 +502,7 @@ test("a read issued DURING a write is not kept or joined after the write settles
   await until(() => repo.log().filter((l) => l === "END").length === 2);
   repo.setSleep(0);
   let after = await call(cfg, "status", {}, run);
-  for (let i = 0; i < 50 && after.payload.warming === true; i += 1) {
+  for (let i = 0; i < 150 && after.payload.warming === true; i += 1) {
     await sleepMs(100);
     after = await call(cfg, "status", {}, run);
   }
