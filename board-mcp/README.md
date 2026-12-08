@@ -128,8 +128,9 @@ Every board tool answers `{ ok, json?, text, refused?, why?, hint? }`:
   a cold history cache (63 s alone, > 120 s with three at once); the run is not killed but goes on in
   the background up to `BOARD_READ_TIMEOUT_MS` (default and cap 600 s → `timeout`). Call the same
   tool again after `retryAfterSec`: it joins the run, or returns its result, kept 120 s (a write
-  through this server drops it). The kept result is per process: a write by another session's
-  board-mcp, or by the CLI, does not drop it, so a retry may answer up to 120 s stale.
+  through this server drops it, when the write starts and again when it ends). The kept result is
+  per process: a write by another session's board-mcp, or by the CLI, does not drop it, so a retry
+  may answer up to 120 s stale.
 - `status` with `unit` adds `unitFile`: the **raw** `checks/board/units/<id>.json`. Raw only —
   phase, waits and claims are what `text` says; deriving them here would duplicate `rules.mjs`.
 
@@ -140,10 +141,15 @@ server process: an identical argv joins the run in flight, any other read queues
 read run at a time). Across board-mcp processes — one per Claude session on stdio — a lock file
 `<os.tmpdir()>/board-mcp-read-<sha256(BOARD_REPO_ROOT)[:16]>.lock` lets one read run at a time per
 repo; a second process waits on it (answering `warming` past its wait) and then runs on the warm
-cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS`, is taken over: the
-file is renamed aside and removed only if it is still the lock judged stale, so two waiters never
-both take it. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`). When
-the client goes (stdin ends) the lane is closed: the read run is killed and the lock freed.
+cache. A lock whose holder pid is dead, or older than `BOARD_READ_TIMEOUT_MS` plus 30 s, is taken
+over: a waiter takes `<lock>.takeover` (create-exclusive), checks the lock is still the one it judged
+stale and deletes it, all inside that guard, so however many waiters race, one holds the lock at a
+time. A wait on a live holder gives up at `BOARD_READ_TIMEOUT_MS` (`upstream_error`); a stale lock
+that cannot be deleted (ACL, antivirus) is polled, not spun on, until then. When the client goes
+(stdin ends) the lane is closed: the read run is killed and the lock freed.
+On Windows a server killed hard does not take its board.mjs child with it: the lock goes stale
+(dead pid) at once, so another process may start a read while that orphan still runs. Reads only
+read; the overlap costs time, not data.
 Nothing is written into `BOARD_REPO_ROOT`. Writes take neither the lane nor the lock.
 
 ### `--json` — waiting on wec.aria
@@ -215,8 +221,10 @@ it is mapped or excluded with a reason. The test needs a wec.aria checkout (`BOA
 - `services/boardCli.test.ts` — exit classification; refusal / crash / findings / timeout end to
   end; arg round-trip of Vietnamese text, backticks, `$`, `\`, `||`, quotes and `%VAR%`; the read
   lane against a sleeping stub: `warming` then the result on retry, one run for concurrent reads,
-  no overlap across two runners sharing the lock, a dead holder's lock taken over, a write still
-  killed at `BOARD_CALL_TIMEOUT_MS`.
+  no overlap across two runners sharing the lock, a dead holder's lock taken over (three child
+  processes racing on it: one holder at a time), a read during a write not kept past it, a stale
+  lock that cannot be deleted polled to its deadline, EPERM/EBUSY retried, a write still killed at
+  `BOARD_CALL_TIMEOUT_MS`.
 - `commandMap.test.ts` — the tool list against board.mjs's own subcommands.
 - `writePath.test.ts` — the REAL board.mjs on a scratch git repo (board code + units copied into a
   temp dir): claim, a second session refused, a gate refused without the owner's words, release.

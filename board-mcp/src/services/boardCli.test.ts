@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { argvOf, call, configFor, SESSION, stubRepo } from "../tools/testSupport.test.js";
-import { acquireReadLock, createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, readLockPath, removeLockIfUnchanged } from "./boardCli.js";
+import { acquireReadLock, createBoardRunner, interpretRun, lockIsStale, parseJsonOutput, ReadLockTimeout, readLockPath, removeLockIfUnchanged } from "./boardCli.js";
 
 const root = stubRepo();
 const config = configFor(root);
@@ -317,27 +317,104 @@ test("a write verb past BOARD_CALL_TIMEOUT_MS is still killed and reported `time
 
 // --- review round (a914acb7): atomic takeover, generation, deadline, close ---
 
-test("two waiters on one stale lock: exactly one takes it; the other waits for its release", async () => {
+// A waiter in its own process: loads the module, says READY, waits for `go`, takes the lock, logs
+// IN/OUT around a short hold, and logs OVERLAP if another holder's marker is already there.
+const WAITER = `
+import fs from 'node:fs'
+import path from 'node:path'
+const [mod, lockFile, dir, id] = process.argv.slice(2)
+const { acquireReadLock } = await import(mod)
+const log = (l) => fs.appendFileSync(path.join(dir, 'log.txt'), l + '\\n')
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+log('READY ' + id)
+while (!fs.existsSync(path.join(dir, 'go'))) await sleep(2)
+const release = await acquireReadLock(lockFile, 600000, { deadlineMs: 30000 })
+try { fs.writeFileSync(path.join(dir, 'holder'), id, { flag: 'wx' }) } catch { log('OVERLAP ' + id) }
+log('IN ' + id)
+await sleep(150)
+log('OUT ' + id)
+fs.rmSync(path.join(dir, 'holder'), { force: true })
+await release()
+`;
+
+test("three processes on one stale lock: at most one holder at any time, and each gets it in turn", async () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const dir = path.join(repo.root, "race");
+  mkdirSync(dir);
+  const script = path.join(dir, "waiter.mjs");
+  writeFileSync(script, WAITER);
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid as number;
+  writeFileSync(lockFile, JSON.stringify({ pid: dead, at: Date.now(), token: "dead" }));
+  const mod = new URL("./boardCli.ts", import.meta.url).href;
+  const logLines = () => (existsSync(path.join(dir, "log.txt")) ? readFileSync(path.join(dir, "log.txt"), "utf8").split("\n").filter((l) => l !== "") : []);
+  const exits = ["a", "b", "c"].map(
+    (id) =>
+      new Promise<number | null>((resolve) => {
+        const child = spawn(process.execPath, ["--import", "tsx", script, mod, lockFile, dir, id], { cwd: process.cwd(), stdio: "inherit", windowsHide: true });
+        child.on("exit", (code) => resolve(code));
+      })
+  );
+  await until(() => logLines().filter((l) => l.startsWith("READY")).length === 3, 30_000);
+  // All three see the stale lock in the same instant.
+  writeFileSync(path.join(dir, "go"), "");
+  assert.deepEqual(await Promise.all(exits), [0, 0, 0]);
+  const log = logLines().filter((l) => !l.startsWith("READY"));
+  assert.ok(!log.some((l) => l.startsWith("OVERLAP")), log.join("\n"));
+  assert.equal(log.length, 6, log.join("\n"));
+  for (let i = 0; i < 6; i += 2) {
+    const id = log[i]!.slice(3);
+    assert.deepEqual([log[i], log[i + 1]], [`IN ${id}`, `OUT ${id}`], `holds interleave:\n${log.join("\n")}`);
+  }
+  assert.deepEqual(new Set(log.filter((l) => l.startsWith("IN")).map((l) => l.slice(3))), new Set(["a", "b", "c"]));
+  assert.deepEqual(readdirSync(repo.lockDir), [], "no lock, no takeover guard left");
+});
+
+test("a stale lock that cannot be removed is waited on (the event loop keeps turning) and the wait ends at its deadline", async () => {
   const repo = slowRepo(0);
   const lockFile = readLockPath(repo.root, repo.lockDir);
   const dead = spawnSync(process.execPath, ["-e", ""]).pid as number;
   writeFileSync(lockFile, JSON.stringify({ pid: dead, at: Date.now(), token: "dead" }));
-  const holders: string[] = [];
-  const take = (name: string) => acquireReadLock(lockFile, 600_000, { deadlineMs: 5000 }).then((release) => {
-    holders.push(name);
-    return release;
-  });
-  const a = take("a");
-  const b = take("b");
-  const first = await Promise.race([a, b]);
-  await sleepMs(500);
-  assert.equal(holders.length, 1, `both took the lock: ${holders.join(",")}`);
-  first();
-  const second = await (holders[0] === "a" ? b : a);
-  assert.equal(holders.length, 2);
-  second();
+  // Another process forever inside its takeover: every removal attempt is refused.
+  const guard = `${lockFile}.takeover`;
+  const refresh = () => writeFileSync(guard, "other");
+  refresh();
+  let ticks = 0;
+  const keep = setInterval(() => {
+    ticks += 1;
+    refresh();
+  }, 50);
+  try {
+    const t0 = Date.now();
+    await assert.rejects(acquireReadLock(lockFile, 600_000, { deadlineMs: 600 }), ReadLockTimeout);
+    assert.ok(Date.now() - t0 < 3000);
+    assert.ok(ticks >= 5, `the wait blocked the event loop (${ticks} ticks)`);
+    assert.ok(existsSync(lockFile), "the lock it could not remove is still there");
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test("EPERM / EBUSY from the lock's open are retried like EEXIST; any other error is thrown", async () => {
+  const repo = slowRepo(0);
+  const lockFile = readLockPath(repo.root, repo.lockDir);
+  const codes = ["EPERM", "EBUSY"];
+  let calls = 0;
+  const openLock = (file: string): number => {
+    calls += 1;
+    const code = codes.shift();
+    if (code !== undefined) throw Object.assign(new Error(code), { code });
+    return openSync(file, "wx");
+  };
+  const release = await acquireReadLock(lockFile, 600_000, { deadlineMs: 5000, openLock });
+  assert.equal(calls, 3);
+  assert.ok(existsSync(lockFile));
+  await release();
   assert.ok(!existsSync(lockFile));
-  assert.deepEqual(readdirSync(repo.lockDir), [], "no .gone file left behind");
+  const eisdir = () => {
+    throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
+  };
+  await assert.rejects(acquireReadLock(lockFile, 600_000, { deadlineMs: 5000, openLock: eisdir }), /EISDIR/);
 });
 
 test("removeLockIfUnchanged never deletes a lock that is not the one judged", () => {
@@ -364,6 +441,27 @@ test("a read after a write does not join a read run started before it", async ()
   assert.equal(b.payload.ok, true);
   assert.equal(a.payload.ok, true);
   assert.equal(repo.log().filter((l) => l.startsWith("START [\"status")).length, 2, repo.log().join("\n"));
+});
+
+test("a read issued DURING a write is not kept or joined after the write settles", async () => {
+  const repo = slowRepo(600);
+  const cfg = configFor(repo.root, { callTimeoutMs: 10_000, readWaitMs: 100, readTimeoutMs: 10_000 });
+  const run = createBoardRunner(cfg, { lockDir: repo.lockDir });
+  const write = run(["claim", "screen--x"]);
+  await until(() => repo.log().some((l) => l.startsWith('START ["claim')));
+  // Started after the write began (so after its first invalidate), and may read the pre-write board.
+  const during = await call(cfg, "status", {}, run);
+  assert.equal(during.payload.warming, true, JSON.stringify(during.payload));
+  await write;
+  await until(() => repo.log().filter((l) => l === "END").length === 2);
+  repo.setSleep(0);
+  let after = await call(cfg, "status", {}, run);
+  for (let i = 0; i < 50 && after.payload.warming === true; i += 1) {
+    await sleepMs(100);
+    after = await call(cfg, "status", {}, run);
+  }
+  assert.equal(after.payload.ok, true, JSON.stringify(after.payload));
+  assert.equal(repo.log().filter((l) => l.startsWith('START ["status')).length, 2, repo.log().join("\n"));
 });
 
 test("a wait on a live holder's lock gives up at BOARD_READ_TIMEOUT_MS (upstream_error, never forever)", async () => {
