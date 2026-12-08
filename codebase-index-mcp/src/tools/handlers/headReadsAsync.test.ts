@@ -22,10 +22,21 @@ import { handleChangeImpact, handleDetectChanges } from "./indexHandler.js";
 
 /**
  * Temp-dir cleanup for every test here. Under machine load Windows can still hold a handle on a just-used directory
- * (git, a virus scanner) and a bare rmSync throws EBUSY; retry with a short back-off before giving up.
+ * (git, a virus scanner) and a bare rmSync throws EBUSY. Node's own maxRetries did not hold in measurement (a run
+ * failed after 368 ms with EBUSY), so retry here with a back-off, ~6 s in total, before giving up.
  */
 function rmSync(target: string, options: { recursive?: boolean; force?: boolean } = {}): void {
-  fsRmSync(target, { ...options, maxRetries: 10, retryDelay: 100 });
+  const retryable = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fsRmSync(target, { ...options, maxRetries: 10, retryDelay: 100 });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 12 || code === undefined || !retryable.has(code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * attempt);
+    }
+  }
 }
 
 function gitIn(dir: string) {
