@@ -110,7 +110,10 @@ ${then === "exit" ? "process.exit(3);" : then === "finish" ? "await running;" : 
     return started !== null;
   }, 20_000);
   assert.ok(ready, "the runner started its child and grandchild");
-  for (const key of ["runner", "child", "grandchild", "watcher"]) notePid(started[key]);
+  // Without a shell the runner IS proc, reaped through its handle (own), which cannot name a reused pid; a
+  // bare pid noted here would be reaped by start time alone, and a test that SIGKILLs the runner frees it
+  // within START_SLACK_MS of noting it. Through a shell, proc is the shell, so the runner is noted.
+  for (const key of [...(viaShell ? ["runner"] : []), "child", "grandchild", "watcher"]) notePid(started[key]);
   return { proc, ...started };
 }
 
