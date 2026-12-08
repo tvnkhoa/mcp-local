@@ -33,7 +33,7 @@ import path from "node:path";
 import { SERVERS, serverDirPath, serverEntryPath, deprecatedEnvInUse, evaluateEnv, evaluateEnvValues, missingToolsMessage } from "./lib/manifest.mjs";
 import { staleTargets } from "./lib/generate.mjs";
 import { toConfigPath } from "./lib/jsonc.mjs";
-import { detectAgents, entrySuffixes, readServerEntries } from "./lib/agents.mjs";
+import { detectAgents, entryRoot, entrySuffixes, readServerEntries } from "./lib/agents.mjs";
 import { verifyServer } from "./lib/verify.mjs";
 import { skillPaths, skillStatus, findOrphanedSkills } from "./lib/skills.mjs";
 import { candidateRepos, findPlacements, repoBoundValue } from "./lib/placement.mjs";
@@ -254,12 +254,12 @@ async function checkServer(server, agents) {
     } else {
       checks.push(["config", "warn",
         `${label} — args path differs from built entry for: ${mismatched.map((i) => i.name).join(", ")}`]);
-      // mcp:update re-points a path that is this server's entry elsewhere, or the dist/index.js it was
-      // registered by before its bundle, and keeps env; anything else needs the installer.
-      const suffixes = entrySuffixes(server.dir, server.entry).map((s) => `/${s.toLowerCase()}`);
+      // mcp:update re-points a path that is this server's entry elsewhere, or the other of
+      // dist/index.js / dist/bundle/index.js, and keeps env; anything else needs the installer.
+      const suffixes = entrySuffixes(server.dir, server.entry);
       const updatable = mismatched.every((i) => {
         const args = i.entry.args || i.entry.command;
-        return (Array.isArray(args) ? args : [args]).some((a) => suffixes.some((s) => String(a).replace(/\\/g, "/").toLowerCase().endsWith(s)));
+        return (Array.isArray(args) ? args : [args]).some((a) => entryRoot(a, suffixes) !== null);
       });
       fix.push(updatable
         ? `npm run mcp:update -- --server ${server.key}   (re-points the path, keeps env)`
