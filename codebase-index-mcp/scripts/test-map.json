@@ -209,9 +209,10 @@
         "test:http-transport": "the transport option and per-session ownership of a refactor preview",
         "test:bundle-boot": "the served bundle boots: handshake, tools/list, health_check",
         "test:query-graph-timeout": "wrapCall overhead is part of the timed call; the server thread is never blocked",
-        "test:issue-049-shapes": "renderResult shapes as a client receives them over stdio",
-        "test:profile-responses": "renderResult per response profile",
-        "test:refactor-profiles": "the refactor apply gate and profiles through the server"
+        "test:issue-049-shapes": "end-to-end response shape over stdio",
+        "test:profile-responses": "end-to-end response shape over stdio",
+        "test:refactor-profiles": "the refactor apply gate and profiles through the server",
+        "test:approval-token": "spawns dist/index.js; apply/approval answers pass through wrapCall and renderToolError (the ownership step)"
       }
     },
     "codebase-index-mcp/src/config/serverVersion.ts": {
@@ -232,7 +233,8 @@
   "harnesses": {
     "test:approval-token": [
       "codebase-index-mcp/scripts/test/test-approval-token.mjs",
-      "@dist"
+      "@dist",
+      "codebase-index-mcp/src/server.ts"
     ],
     "test:base-class-dispatch": [
       "codebase-index-mcp/scripts/test/test-base-class-dispatch.mjs",
