@@ -10,13 +10,49 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { isAlive, killCommand, planKills, WATCH_POLL_MS } from "./childTree.mjs";
+import { isAlive, killCommand, killPids, planKills, readTableSync, WATCH_POLL_MS } from "./childTree.mjs";
 
 const LIB = pathToFileURL(path.join(import.meta.dirname, "childTree.mjs")).href;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Every process a test starts, and every pid a runner reports, is reaped after each test whatever the test
+ * did: a test that fails half-way must not leave a ref'd child behind, which keeps this file's process
+ * alive until the runner's cap (8 Dec: a failed startRunner left the runner, its child and grandchild and a
+ * bystander running, and test:scripts hung for 52 min holding the heavy lock).
+ */
+const procs = new Set();
+const pids = new Set();
+let since = Date.now();
+function own(proc) {
+  procs.add(proc);
+  return proc;
+}
+function reap() {
+  for (const proc of procs) {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    proc.unref();
+  }
+  // A bare pid is killed only when provably the one this test started (childTree's own identity rule: it
+  // started inside this test), so a pid reused by another session's process is never touched.
+  const alive = [...pids].filter((pid) => pid > 0 && isAlive(pid));
+  if (alive.length > 0) {
+    const now = Date.now();
+    const table = readTableSync();
+    if (table !== null) killPids(planKills({ roots: alive.map((pid) => ({ pid, spawnedAt: since, lastSeen: now })), table, deadline: now }));
+  }
+  procs.clear();
+  pids.clear();
+  since = Date.now();
+}
+afterEach(reap);
+after(reap);
+
+/** A test's deadline: no await on a process is unbounded. */
+const TEST = { timeout: 60_000 };
 
 async function waitFor(check, ms = 10_000) {
   const until = Date.now() + ms;
@@ -34,7 +70,7 @@ async function waitFor(check, ms = 10_000) {
  * Resolves `{ runner, child, grandchild, watcher, pidFile }` (pids).
  */
 async function startRunner(dir, then, lockFile = null, { viaShell = false } = {}) {
-  const pids = path.join(dir, "pids.json");
+  const pidsFile = path.join(dir, "pids.json");
   const grandFile = path.join(dir, "grand.txt");
   const childCode = `const {spawn}=require("node:child_process");const fs=require("node:fs");const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});fs.writeFileSync(${JSON.stringify(grandFile)},String(g.pid));setInterval(()=>{},1000);`;
   const runnerCode = `
@@ -44,33 +80,64 @@ const t = createChildTracker({ name: "test", stopWhenOrphaned: ${String(viaShell
 ${lockFile === null ? "" : `t.setLock({ acquired: true, path: ${JSON.stringify(lockFile)}, token: "tok-1" });`}
 const running = t.run(process.execPath, ["-e", ${JSON.stringify(childCode)}], { capture: true });
 while (!fs.existsSync(${JSON.stringify(grandFile)}) || fs.readFileSync(${JSON.stringify(grandFile)}, "utf8") === "") await new Promise((r) => setTimeout(r, 50));
-fs.writeFileSync(${JSON.stringify(pids)}, JSON.stringify({ runner: process.pid, child: t.livePids()[0], grandchild: Number(fs.readFileSync(${JSON.stringify(grandFile)}, "utf8")), watcher: t.watcherPid, pidFile: t.pidFile }));
+fs.writeFileSync(${JSON.stringify(pidsFile + ".tmp")}, JSON.stringify({ runner: process.pid, child: t.livePids()[0], grandchild: Number(fs.readFileSync(${JSON.stringify(grandFile)}, "utf8")), watcher: t.watcherPid, pidFile: t.pidFile }));
+fs.renameSync(${JSON.stringify(pidsFile + ".tmp")}, ${JSON.stringify(pidsFile)});
 ${then === "exit" ? "process.exit(3);" : then === "finish" ? "await running;" : "setInterval(() => {}, 1000);"}
 `;
   const script = path.join(dir, "runner.mjs");
   fs.writeFileSync(script, runnerCode);
   // viaShell: a non-node shell between this test and the runner (no libuv job object), as a tool call's shell is.
-  const proc = !viaShell
+  const proc = own(!viaShell
     ? spawn(process.execPath, [script], { stdio: "ignore", windowsHide: true })
     : process.platform === "win32"
       ? spawn("cmd.exe", ["/d", "/c", process.execPath, script], { stdio: "ignore", windowsHide: true })
-      : spawn("sh", ["-c", `"${process.execPath}" "${script}"; true`], { stdio: "ignore" });
-  assert.ok(await waitFor(() => fs.existsSync(pids)), "the runner started its child and grandchild");
-  return { proc, ...JSON.parse(fs.readFileSync(pids, "utf8")) };
+      : spawn("sh", ["-c", `"${process.execPath}" "${script}"; true`], { stdio: "ignore" }));
+  // Until the runner is known, its grandchild is reaped by the pid it wrote (the runner's own kill reaches
+  // the child through its exit handler or its watchdog).
+  let started = null;
+  const ready = await waitFor(() => {
+    if (fs.existsSync(grandFile)) {
+      const grand = Number(fs.readFileSync(grandFile, "utf8"));
+      if (grand > 0) pids.add(grand);
+    }
+    started = readJson(pidsFile);
+    return started !== null;
+  }, 20_000);
+  assert.ok(ready, "the runner started its child and grandchild");
+  for (const key of ["runner", "child", "grandchild", "watcher"]) if (Number.isInteger(started[key])) pids.add(started[key]);
+  return { proc, ...started };
+}
+
+/** The parsed file, or null while it is missing or not yet complete. */
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "childtree-"));
 }
 
-const exited = (proc) => new Promise((r) => (proc.exitCode !== null || proc.signalCode !== null ? r() : proc.once("exit", r)));
+/** Resolves when `proc` has exited; rejects after `ms` so a test fails instead of waiting forever. */
+const exited = (proc, ms = 20_000) =>
+  new Promise((resolve, reject) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
+    const timer = setTimeout(() => reject(new Error(`pid ${String(proc.pid)} did not exit within ${String(ms)} ms`)), ms);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 
 test("killCommand: taskkill /F per pid with an argv array on Windows, never /T", () => {
   assert.deepEqual(killCommand([12, 34], "win32"), ["taskkill", ["/F", "/PID", "12", "/PID", "34"]]);
   assert.equal(killCommand([12], "linux"), null);
 });
 
-test("process.exit in the runner kills the child tree; the watchdog then exits", async () => {
+test("process.exit in the runner kills the child tree; the watchdog then exits", TEST, async () => {
   const dir = tmp();
   const r = await startRunner(dir, "exit");
   await exited(r.proc);
@@ -79,7 +146,7 @@ test("process.exit in the runner kills the child tree; the watchdog then exits",
   assert.equal(fs.existsSync(r.pidFile), false, "the pid file is removed");
 });
 
-test("a hard kill of the runner: the watchdog kills the registered tree and clears the lock file", async () => {
+test("a hard kill of the runner: the watchdog kills the registered tree and clears the lock file", TEST, async () => {
   const dir = tmp();
   const lockFile = path.join(dir, "heavy.lock");
   fs.writeFileSync(lockFile, JSON.stringify({ token: "tok-1", pid: 1 }));
@@ -92,7 +159,7 @@ test("a hard kill of the runner: the watchdog kills the registered tree and clea
   assert.equal(fs.existsSync(lockFile), false, "the holder file naming the runner's token is removed");
 });
 
-test("the watchdog leaves another token's lock file alone", async () => {
+test("the watchdog leaves another token's lock file alone", TEST, async () => {
   const dir = tmp();
   const lockFile = path.join(dir, "heavy.lock");
   const r = await startRunner(dir, "wait", lockFile);
@@ -103,9 +170,9 @@ test("the watchdog leaves another token's lock file alone", async () => {
   assert.equal(JSON.parse(fs.readFileSync(lockFile, "utf8")).token, "someone-else");
 });
 
-test("a normal exit: the watchdog exits on its own and kills nothing it was not given", async () => {
+test("a normal exit: the watchdog exits on its own and kills nothing it was not given", TEST, async () => {
   const dir = tmp();
-  const bystander = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore", windowsHide: true });
+  const bystander = own(spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore", windowsHide: true }));
   const r = await startRunner(dir, "finish");
   process.kill(r.child, "SIGKILL"); // the child ends; the runner then returns normally
   await exited(r.proc);
@@ -117,7 +184,7 @@ test("a normal exit: the watchdog exits on its own and kills nothing it was not 
   if (isAlive(r.grandchild)) process.kill(r.grandchild, "SIGKILL");
 });
 
-test("the shell above the runner is killed: the runner kills its tree and exits (orphan stop)", async () => {
+test("the shell above the runner is killed: the runner kills its tree and exits (orphan stop)", TEST, async () => {
   const r = await startRunner(tmp(), "wait", null, { viaShell: true });
   // The lineage read is a process-table read (PowerShell on Windows): give it time before the kill.
   await sleep(6_000);
@@ -158,15 +225,15 @@ test("planKills: only processes provably in a registered child's tree", () => {
 async function runWatchdog(dir, at, children) {
   const pidFile = path.join(dir, "children.json");
   fs.writeFileSync(pidFile, JSON.stringify({ runner: 0, at, children, lock: null }));
-  const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  const dead = own(spawn(process.execPath, ["-e", ""], { stdio: "ignore" }));
   await exited(dead);
-  const w = spawn(process.execPath, [path.join(import.meta.dirname, "childTree.mjs"), "--watch-runner", String(dead.pid), pidFile], { stdio: "ignore", windowsHide: true });
+  const w = own(spawn(process.execPath, [path.join(import.meta.dirname, "childTree.mjs"), "--watch-runner", String(dead.pid), pidFile], { stdio: "ignore", windowsHide: true }));
   await exited(w);
   assert.equal(fs.existsSync(pidFile), false, "the watchdog removed the pid file");
 }
 
-test("the watchdog never kills a registered pid whose start time differs (simulated reuse)", async () => {
-  const other = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore", windowsHide: true });
+test("the watchdog never kills a registered pid whose start time differs (simulated reuse)", TEST, async () => {
+  const other = own(spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore", windowsHide: true }));
   try {
     // Registered and last seen a minute ago: the process holding that pid now started after, so it is another one.
     await runWatchdog(tmp(), Date.now() - 60_000, [{ pid: other.pid, spawnedAt: Date.now() - 120_000 }]);
@@ -177,13 +244,14 @@ test("the watchdog never kills a registered pid whose start time differs (simula
   }
 });
 
-test("the watchdog kills a registered orphan whose start time matches, with its child", async () => {
+test("the watchdog kills a registered orphan whose start time matches, with its child", TEST, async () => {
   const dir = tmp();
   const grandFile = path.join(dir, "grand.txt");
   const spawnedAt = Date.now();
-  const orphan = spawn(process.execPath, ["-e", `const {spawn}=require("node:child_process");const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});require("node:fs").writeFileSync(${JSON.stringify(grandFile)},String(g.pid));setInterval(()=>{},1000);`], { stdio: "ignore", windowsHide: true });
-  assert.ok(await waitFor(() => fs.existsSync(grandFile) && fs.readFileSync(grandFile, "utf8") !== ""));
+  const orphan = own(spawn(process.execPath, ["-e", `const {spawn}=require("node:child_process");const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});require("node:fs").writeFileSync(${JSON.stringify(grandFile)},String(g.pid));setInterval(()=>{},1000);`], { stdio: "ignore", windowsHide: true }));
+  assert.ok(await waitFor(() => Number(fs.existsSync(grandFile) ? fs.readFileSync(grandFile, "utf8") : "") > 0));
   const grandchild = Number(fs.readFileSync(grandFile, "utf8"));
+  pids.add(grandchild);
   await runWatchdog(dir, Date.now(), [{ pid: orphan.pid, spawnedAt }]);
   assert.ok(await waitFor(() => !isAlive(orphan.pid) && !isAlive(grandchild), 3_000), "the matching orphan and its child are killed");
 });
