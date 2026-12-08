@@ -333,6 +333,19 @@ export function unconfigureAgent(agent, key) {
   return true;
 }
 
+/** The tsc entry every server was registered by before some moved to a bundle. */
+const TSC_ENTRY = "dist/index.js";
+
+/**
+ * The path suffixes that identify a registration of the server in `dir` whose manifest entry is
+ * `entry` (POSIX, relative to `dir`): its current entry, plus the tsc entry it was registered by
+ * before it was bundled. For {@link refreshServerPath}.
+ */
+export function entrySuffixes(dir, entry) {
+  const current = `${dir}/${entry}`;
+  return entry === TSC_ENTRY ? [current] : [current, `${dir}/${TSC_ENTRY}`];
+}
+
 /**
  * Point each registration of `key` that launches this server's entry from ANOTHER location at
  * `entryPath` instead (P4e). Only that one path element of `args` (or of opencode's `command`
@@ -344,15 +357,20 @@ export function unconfigureAgent(agent, key) {
  * "the same server, somewhere else" — which also keeps the `<key>-*` prefix match from rewriting an
  * entry that merely shares the prefix but launches something else.
  *
+ * `entrySuffix` may be a list: {@link entrySuffixes} adds the entry a server USED to be registered by
+ * (`<dir>/dist/index.js` for a server now registered by its bundle, MCP-ISSUE-139), so the same
+ * update that moves a checkout also moves a registration off the old entry — env untouched, where a
+ * re-install would re-collect it.
+ *
  * Returns the names of the rewritten entries ([] when nothing needed it, or on failure).
  */
 export function refreshServerPath(agent, key, entryPath, entrySuffix, { local = false } = {}) {
   let cfg;
   try { cfg = loadConfig(agent.configPath); } catch { return []; }
   const norm = (s) => String(s).replace(/\\/g, "/").toLowerCase();
-  const suffix = `/${norm(entrySuffix).replace(/^\/+/, "")}`;
+  const suffixes = (Array.isArray(entrySuffix) ? entrySuffix : [entrySuffix]).map((s) => `/${norm(s).replace(/^\/+/, "")}`);
   const want = norm(entryPath);
-  const stale = (a) => typeof a === "string" && norm(a).endsWith(suffix) && norm(a) !== want;
+  const stale = (a) => typeof a === "string" && suffixes.some((suffix) => norm(a).endsWith(suffix)) && norm(a) !== want;
 
   // [{ keys, index }] — the array holding the path, and the element to replace.
   const targets = [];

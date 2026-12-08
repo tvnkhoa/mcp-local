@@ -12,8 +12,9 @@
  *
  * The servers run on placeholder config in a minimal environment — PATH and the OS basics only — so no
  * real connection string, token or password reaches them, and none connects anywhere: start-up only
- * parses config. A server that is not built at all is skipped (test:scripts runs before build:servers in
- * verify:all); a built server without its bundle fails.
+ * parses config. A server without its bundle is skipped with a message (test:scripts runs before
+ * build:servers in verify:all; contracts:check boots the manifest entry and fails on a missing bundle).
+ * A bundle older than its tsc output fails: that is a tsc-only build the registration would still run.
  */
 
 import assert from "node:assert/strict";
@@ -79,11 +80,12 @@ for (const server of BUNDLED) {
   const tscEntry = path.join(dir, "dist", "index.js");
 
   test(`${server.key}: the bundle boots, answers initialize and lists its contract's tools`, { timeout: 120_000 }, async (t) => {
-    if (!fs.existsSync(tscEntry) && !fs.existsSync(bundle)) {
-      t.skip(`${server.dir} is not built (npm run build:servers)`);
+    if (!fs.existsSync(bundle)) {
+      // test:scripts runs before build:servers in verify:all, so a missing bundle is not this test's
+      // failure; contracts:check, which boots the manifest entry, fails on it.
+      t.skip(`${server.dir}: ${server.entry} is not built — npm run build in ${server.dir} (contracts:check requires it)`);
       return;
     }
-    assert.ok(fs.existsSync(bundle), `${server.dir}: dist/index.js is built but ${server.entry} is missing — run npm run build in ${server.dir}`);
     assert.ok(
       fs.statSync(bundle).mtimeMs >= fs.statSync(tscEntry).mtimeMs,
       `${server.dir}: ${server.entry} is older than dist/index.js — a tsc-only build; run npm run build in ${server.dir}`
