@@ -13,7 +13,7 @@
  * Usage:
  *   node scripts/uninstall-mcp.mjs --server postgres-mcp
  *   node scripts/uninstall-mcp.mjs --all
- *   node scripts/uninstall-mcp.mjs --server board-mcp --scope local --repo D:/x/wec.aria
+ *   node scripts/uninstall-mcp.mjs --server postgres-mcp --scope local --repo D:/x/repo
  *   node scripts/uninstall-mcp.mjs --key codebase-index-local     # a key the manifest no longer has
  *
  * Flags: --server <key> | --all | --key <raw key>, --scope user|local|project, --repo <path>
@@ -53,15 +53,12 @@ function rawKeys(argv) {
   return keys;
 }
 
-/**
- * Remove `key` from the selected scopes. `server` is the manifest entry when there is one (it
- * names the repo-bound env var used to find the repo); a raw `--key` has none.
- */
-function removeEverywhere(key, server, agents, scopes) {
+/** Remove `key` (a manifest server's key, or a raw `--key`) from the selected scopes. */
+function removeEverywhere(key, agents, scopes) {
   let removedFromAny = false;
   const repos = ARGS.repo
     ? [path.resolve(ARGS.repo)]
-    : candidateRepos(server ?? { key }, agents);
+    : candidateRepos(agents);
 
   if (scopes.includes("user")) {
     for (const agent of agents) {
@@ -100,7 +97,7 @@ function main() {
 
   for (const key of keys) {
     section(`Removing stale key '${key}' (not resolved through the manifest)`);
-    removeEverywhere(key, null, agents, scopes);
+    removeEverywhere(key, agents, scopes);
   }
 
   // Only resolve servers when a --server/--all was actually given, so `--key` alone does not
@@ -109,7 +106,7 @@ function main() {
     const servers = resolveServers(ARGS.servers, { all: ARGS.all });
     for (const server of servers) {
       section(`Removing ${server.displayName} (${server.key})`);
-      removeEverywhere(server.key, server, agents, scopes);
+      removeEverywhere(server.key, agents, scopes);
     }
   }
 

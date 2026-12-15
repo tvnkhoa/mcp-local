@@ -9,8 +9,7 @@
       "postgres-mcp/**",
       "sqlserver-mcp/**",
       "observe-mcp/**",
-      "bitbucket-mcp/**",
-      "board-mcp/**"
+      "bitbucket-mcp/**"
     ],
     "docs": [
       "docs/**",

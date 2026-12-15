@@ -130,6 +130,6 @@ test("module-relative reads resolve from dist/bundle/ as they did from dist/<fol
   }
 });
 
-test("every stdio server but board-mcp is registered by its bundle", () => {
+test("every stdio server is registered by its bundle", () => {
   assert.deepEqual(BUNDLED.map((s) => s.key).sort(), ["bitbucket-mcp", "observe-mcp", "postgres-mcp", "sqlserver-mcp"]);
 });

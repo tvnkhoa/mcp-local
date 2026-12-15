@@ -247,7 +247,7 @@ test("P4e: refreshServerPath handles opencode's command array and does not regis
 
 test("entrySuffixes: the current entry first, then the other of dist/index.js and dist/bundle/index.js", () => {
   assert.deepEqual(entrySuffixes("postgres-mcp", "dist/bundle/index.js"), ["postgres-mcp/dist/bundle/index.js", "postgres-mcp/dist/index.js"]);
-  assert.deepEqual(entrySuffixes("board-mcp", "dist/index.js"), ["board-mcp/dist/index.js", "board-mcp/dist/bundle/index.js"]);
+  assert.deepEqual(entrySuffixes("sqlserver-mcp", "dist/index.js"), ["sqlserver-mcp/dist/index.js", "sqlserver-mcp/dist/bundle/index.js"]);
 });
 
 test("entryRoot / normPath: the root a path launches from, case- and slash-insensitive; null for another server", () => {
@@ -341,7 +341,7 @@ test("P4e bundle: a path into another directory, or a tsc entry of a server that
   const agent = { name: "Claude Code", type: "claude-code", configPath, noBackup: true };
   // The fork shares the key prefix but launches another directory.
   assert.deepEqual(refreshServerPath(agent, "postgres-mcp-fork", NEW_ENTRY, SUFFIXES), []);
-  // board-mcp style: entry is dist/index.js, so only that suffix — the registration is already current.
+  // A tsc entry (dist/index.js, as after a rollback): only that suffix — the registration is already current.
   assert.deepEqual(refreshServerPath(agent, "sqlserver-mcp", "D:/1.SourceCode/mcp-local/sqlserver-mcp/dist/index.js", entrySuffixes("sqlserver-mcp", "dist/index.js")), []);
   assert.equal(fs.readFileSync(configPath, "utf8"), before, "nothing was rewritten");
 });

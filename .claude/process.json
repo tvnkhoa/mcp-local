@@ -56,8 +56,7 @@
             "postgres-mcp",
             "sqlserver-mcp",
             "observe-mcp",
-            "bitbucket-mcp",
-            "board-mcp"
+            "bitbucket-mcp"
           ],
           "only_touched": true
         }
@@ -89,12 +88,11 @@
             "postgres-mcp",
             "sqlserver-mcp",
             "observe-mcp",
-            "bitbucket-mcp",
-            "board-mcp"
+            "bitbucket-mcp"
           ],
           "only_touched": true
         },
-        "note": "Only codebase-index-mcp has test:unit; the other five have test only (checked at 5471cd2)."
+        "note": "Only codebase-index-mcp has test:unit; the other four have test only (checked at 5471cd2)."
       },
       {
         "id": "touched-harnesses",
@@ -172,8 +170,7 @@
             "postgres-mcp",
             "sqlserver-mcp",
             "observe-mcp",
-            "bitbucket-mcp",
-            "board-mcp"
+            "bitbucket-mcp"
           ],
           "only_touched": true
         },
@@ -197,8 +194,7 @@
             "postgres-mcp",
             "sqlserver-mcp",
             "observe-mcp",
-            "bitbucket-mcp",
-            "board-mcp"
+            "bitbucket-mcp"
           ],
           "only_touched": true
         },
@@ -286,8 +282,7 @@
             "postgres-mcp",
             "sqlserver-mcp",
             "observe-mcp",
-            "bitbucket-mcp",
-            "board-mcp"
+            "bitbucket-mcp"
           ]
         },
         "when": {

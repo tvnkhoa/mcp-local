@@ -41,8 +41,8 @@ test("both spellings opt out, and neither disturbs the other flags", () => {
 });
 
 test("value flags take `--flag v` and `--flag=v`, and do not swallow --server", () => {
-  const a = parseArgs(["--scope", "local", "--skill=project", "--repo", "D:/x/repo", "--server", "board-mcp", "-y"], FLAGS, VALUES);
-  assert.deepEqual([a.scope, a.skill, a.repo, a.servers, a.yes], ["local", "project", "D:/x/repo", ["board-mcp"], true]);
+  const a = parseArgs(["--scope", "local", "--skill=project", "--repo", "D:/x/repo", "--server", "postgres-mcp", "-y"], FLAGS, VALUES);
+  assert.deepEqual([a.scope, a.skill, a.repo, a.servers, a.yes], ["local", "project", "D:/x/repo", ["postgres-mcp"], true]);
 });
 
 test("the installer declares the flags and treats --skip-skill as --skill none", () => {

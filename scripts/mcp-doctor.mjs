@@ -7,8 +7,6 @@
  *   [build]  dist/index.js exists
  *   [config] registered in a detected agent — at user scope, or at Claude Code's local scope / in a
  *            repo's .mcp.json (the scope found is named) — args path matches the built entry
- *   [scope]  a repo-bound server (manifest `repoBound`) registered at user scope: a WARN, since its
- *            tools then reach every project
  *   [env]    required / group env keys are PRESENT (keys only — never prints values)
  *   [skill]  operational skill installed — in ~/.claude/skills/<key>/ + .claude/skills/<key>/, or in
  *            a repo's .claude/skills/<key>/ (named) — and identical to what the template + manifest
@@ -36,7 +34,7 @@ import { toConfigPath } from "./lib/jsonc.mjs";
 import { detectAgents, entryRoot, entrySuffixes, readServerEntries } from "./lib/agents.mjs";
 import { verifyServer } from "./lib/verify.mjs";
 import { skillPaths, skillStatus, findOrphanedSkills } from "./lib/skills.mjs";
-import { candidateRepos, findPlacements, repoBoundValue } from "./lib/placement.mjs";
+import { candidateRepos, findPlacements } from "./lib/placement.mjs";
 import { findMissingEnvPaths } from "./lib/envPaths.mjs";
 import { parseArgs, resolveServers } from "./lib/cli.mjs";
 import { findStaleRunningServers } from "./lib/runningServers.mjs";
@@ -219,17 +217,12 @@ async function checkServer(server, agents) {
   }
   // Local scope (Claude Code projects[...]) and repo .mcp.json registrations. A server moved there
   // on purpose is installed, not missing — report the scope it was found at.
-  const placements = findPlacements(server, { agents, repos: candidateRepos(server, agents, ARGS.repo ? [ARGS.repo] : []) });
+  const placements = findPlacements(server, { agents, repos: candidateRepos(agents, ARGS.repo ? [ARGS.repo] : []) });
   const scoped = placements.registrations.filter((r) => r.scope !== "user");
   const scopedLabel = scoped.map((r) => `${r.scope} scope (${toConfigPath(r.repo)})`).join(", ");
   if (instances.length === 0 && scoped.length > 0) {
     instances = scoped.map((r) => ({ name: `${server.key} [${r.scope}]`, entry: r.entry, suffixed: false, scoped: true }));
     agentName = "Claude Code";
-  }
-  if (server.repoBound && placements.registrations.some((r) => r.scope === "user")) {
-    const repo = repoBoundValue(server, placements.registrations.map((r) => r.entry)) ?? "<repo>";
-    checks.push(["scope", "warn", `repo-bound (${server.repoBound.envVar}) but registered at user scope — its tools reach every project`]);
-    fix.push(`node scripts/install-mcp.mjs --server ${server.key} --scope local --skill project --repo "${repo}"`);
   }
   if (instances.length === 0) {
     checks.push(["config", "warn", "not registered in any detected agent or scope"]);

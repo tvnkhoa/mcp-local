@@ -338,20 +338,16 @@ Interactive runs ask for all three; `--yes` takes the plan. Local scope is writt
 same fresh-read / read-back as user scope, rather than through `claude mcp add`: env values would
 otherwise travel on a command line and through cmd.exe quoting.
 
-**Defaults.** A descriptor with `repoBound: { envVar }` serves one repo — board-mcp
-(`BOARD_REPO_ROOT`). At user scope its tools and skill triggers reached every project, and with
-writes on, a session elsewhere could act on that repo's board. So it defaults to `local` +
-`project`, the repo defaulting to the env var's value. Every other server: `user` + `user`.
+**Defaults.** Every server: `user` + `user`.
 
 **The guarantee: a placement is never silently undone.** Install first looks for what exists — user
 entries in every agent, local entries in every `projects[...]`, and `.mcp.json` /
-`.claude/skills/<key>/` in each repo Claude Code has opened (plus the repo env var and `--repo`;
-never a disk scan). Without `--scope` / `--skill` it **keeps** what it finds and says so; only a flag
+`.claude/skills/<key>/` in each repo Claude Code has opened (plus `--repo`; never a
+disk scan). Without `--scope` / `--skill` it **keeps** what it finds and says so; only a flag
 or an interactive answer moves a server. A move to local/project then offers to remove the Claude
 Code user entry and the user-tier skill (with `--yes`, removed only when the move was asked for by
 flag); other placements are reported, not deleted. `mcp:update` refreshes registrations and
-re-renders the skill **where they are**; `mcp:doctor` reports the scope it finds (and warns when a
-repo-bound server sits at user scope); `mcp:uninstall` removes every scope, or one with `--scope`
+re-renders the skill **where they are**; `mcp:doctor` reports the scope it finds; `mcp:uninstall` removes every scope, or one with `--scope`
 (`--repo` narrows local/project). A `.claude/skills/<key>/SKILL.md` the installer did not render is
 never overwritten or deleted. Pinned end to end against a temp HOME in
 `scripts/installScope.test.mjs`.

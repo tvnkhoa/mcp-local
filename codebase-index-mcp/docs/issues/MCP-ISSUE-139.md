@@ -40,6 +40,5 @@
   | sqlserver-mcp | 671 | 17.1–45.2 s | 0.90–1.13 s |
   | observe-mcp | 183 | 9.1–13.3 s | 0.47–0.75 s |
   | bitbucket-mcp | 190 | 7.5–22.2 s | 0.66–1.33 s |
-- **Enhancement proposal:** board-mcp still starts unbundled. It is small and repo-bound; bundle it the same way
-  if it shows the same delay. A new server gets `dist/index.js` from the template, so bundle it when it is
-  registered.
+- **Enhancement proposal:** every registered server now starts from its bundle. A new server gets
+  `dist/index.js` from the template, so bundle it when it is registered.

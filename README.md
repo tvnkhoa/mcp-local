@@ -71,7 +71,7 @@ npm run mcp:update -- --all
 npm run mcp:uninstall -- --all
 ```
 
-Known keys: `codebase-index`, `postgres-mcp`, `sqlserver-mcp`, `observe-mcp`, `bitbucket-mcp`, `board-mcp`.
+Known keys: `codebase-index`, `postgres-mcp`, `sqlserver-mcp`, `observe-mcp`, `bitbucket-mcp`.
 
 ### Command flags
 
@@ -114,16 +114,14 @@ npm run mcp:update -- --all
   `<repo>/.claude/skills/<key>/` only; `--skill none`: nothing. The committed source of truth is
   the template.
 
-Defaults: a server marked `repoBound` in `packages/manifest/src/servers.ts` (board-mcp — it serves
-one repo) → `local` + `project`, the repo defaulting to its repo env var (`BOARD_REPO_ROOT`);
-every other server → `user` + `user`. **A re-run keeps the placement it finds**: a local/project
+Defaults: every server → `user` + `user`. **A re-run keeps the placement it finds**: a local/project
 registration or a project skill is never moved back to user scope or `~/.claude/skills/` unless you
 pass `--scope` / `--skill`. `mcp:update` re-renders the skill where it is, `mcp:doctor` names the
 scope it finds, and `mcp:uninstall` removes every scope (or the one given by `--scope`).
 
 ```bash
-# board-mcp for one repo only, its skill committed there
-node scripts/install-mcp.mjs --server board-mcp --scope local --skill project --repo D:/1.SourceCode/crm/wec.aria
+# one server for one repo only, its skill committed there
+node scripts/install-mcp.mjs --server postgres-mcp --scope local --skill project --repo D:/path/to/repo
 ```
 
 Restart your code agent after install/update/uninstall so the config change takes effect.
@@ -181,7 +179,7 @@ there in at most two hops — this page does not repeat its index.
 |---|---|
 | [`docs/guides/`](docs/guides/README.md) | Getting running — start with [onboarding](docs/guides/onboarding.md) |
 | [`docs/development/`](docs/development/README.md) | The working loop: workflow, CI, backlog |
-| [`docs/servers/`](docs/servers/README.md) | The six servers, and how to add or change one |
+| [`docs/servers/`](docs/servers/README.md) | The five servers, and how to add or change one |
 | [`docs/architecture/`](docs/architecture/README.md) | The shape, and the design reasoning behind it |
 | [`docs/reference/`](docs/reference/README.md) | Conventions, folder rules, dependency rules, packages |
 | [`docs/decisions/`](docs/decisions/README.md) | The ADR log |

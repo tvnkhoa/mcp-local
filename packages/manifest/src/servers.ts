@@ -15,7 +15,7 @@
  * This data is what `~/.claude.json` gets written from, so a "tidy-up" here silently rewrites
  * working agent configuration on the next install.
  *
- * `entry` is what gets registered, so for every server but board-mcp it is the esbuild bundle,
+ * `entry` is what gets registered, so for every server it is the esbuild bundle,
  * `dist/bundle/index.js` (codebase-index: its scripts/bundle.mjs; the rest: scripts/bundle-server.mjs).
  * One file to open instead of hundreds: unbundled, start-up took 7.5–45 s on a loaded machine with an
  * on-access scanner, past the client's 30 s connect timeout (MCP-ISSUE-124, MCP-ISSUE-139).
@@ -24,7 +24,6 @@
 import { toPosixPath } from "@mcp/core";
 
 import { bitbucketEnv } from "./envSpecs/bitbucket.js";
-import { boardEnv } from "./envSpecs/board-mcp.js";
 import { codebaseIndexEnv } from "./envSpecs/codebaseIndex.js";
 import { observeEnv } from "./envSpecs/observe.js";
 import { postgresEnv } from "./envSpecs/postgres.js";
@@ -146,22 +145,6 @@ export const SERVERS: readonly ServerDescriptor[] = [
     skillSource: "bitbucket-mcp/skill",
     tools: toolsFor("bitbucket-mcp"),
     env: bitbucketEnv
-  },
-
-  {
-    key: "board-mcp",
-    displayName: "Board MCP",
-    dir: "board-mcp",
-    entry: "dist/index.js",
-    tagline: "Thin wrapper over wec.aria's pipeline board CLI (checks/board/board.mjs): read the board, and — when enabled — claim, advance and record.",
-    build: { install: true, guards: [] },
-    smokeTest: "node scripts/smoke-test.mjs",
-    skillSource: "board-mcp/skill",
-    tools: toolsFor("board-mcp"),
-    env: boardEnv,
-    // Only the repo holding checks/board/board.mjs has a board. Installed at user scope its tools
-    // and skill reached every repo, and with writes on, a session elsewhere could claim on it.
-    repoBound: { envVar: "BOARD_REPO_ROOT" }
   }
 ];
 

@@ -18,7 +18,7 @@ node scripts/contract-snapshot.mjs --server bitbucket-mcp    # one server
 
 `contracts:check` requires every server to be built, because it captures from a real stdio MCP
 handshake rather than by reading source. It boots the manifest `entry`, the entry the installer
-registers: the esbuild bundle `dist/bundle/index.js` for every server but board-mcp (`dist/index.js`).
+registers: the esbuild bundle `dist/bundle/index.js` for every server.
 
 ## What a failure means
 
@@ -58,15 +58,14 @@ Reproducibility is the whole value; a snapshot that varies per machine is noise.
 | `observe-mcp` | 10 | **yes** — migrated to `@mcp/sdk` (S-24) |
 | `bitbucket-mcp` | 26 | **yes** — migrated to `@mcp/sdk` (S-23) |
 | `sqlserver-mcp` | 14 | **yes** — built on `@mcp/sdk` |
-| `board-mcp` | 23 | **yes** — built on `@mcp/sdk` |
-| **Total** | **138** | all six |
+| **Total** | **115** | all five |
 
 Servers on `@mcp/sdk` advertise MCP annotation hints (`readOnlyHint` / `idempotentHint` /
 `destructiveHint` / `openWorldHint`), which the SDK derives from each tool's declared annotations.
 In every migration so far this was an **additive** contract change, reviewed via the snapshot diff: names,
 descriptions and input schemas stayed byte-identical.
 
-Clients use these hints to decide what may be auto-approved. Across the workspace the 35 tools marked
+Clients use these hints to decide what may be auto-approved. Across the workspace the 21 tools marked
 **not read-only** are:
 
 | Server | Not read-only | Of which destructive |
@@ -75,7 +74,6 @@ Clients use these hints to decide what may be auto-approved. Across the workspac
 | `postgres-mcp` | `write_apply`, `write_rollback`, `migration_apply`, `migration_add`, `ddl_apply`, `ddl_create` | `write_apply`, `write_rollback`, `migration_apply`, `ddl_apply` |
 | `sqlserver-mcp` | `execute_routine`, `write_preview`, `write_apply` | `execute_routine`, `write_apply` |
 | `codebase-index` | `index_repository`, `watch_repo`, `refactor_replace_apply`, `refactor_replace_rollback`, `refactor_symbol_migration`, `change_value_representation` | all but `watch_repo` |
-| `board-mcp` | `new_unit`, `weigh`, `claim`, `touch`, `hold`, `release`, `advance`, `reopen`, `queue_spec`, `amend`, `acknowledge`, `discover`, `reserve`, `notes_write` | `new_unit`, `weigh`, `release`, `reopen`, `amend`, `notes_write` |
 
 `migration_add` and `ddl_create` write a new migration file and change no database; `execute_routine`
 is destructive for every routine because the catalog records nothing about whether a procedure
