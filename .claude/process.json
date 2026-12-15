@@ -155,6 +155,17 @@
     ],
     "merge": [
       {
+        "id": "docs",
+        "argv": [
+          "npm",
+          "run",
+          "docs:check"
+        ],
+        "note": "Placeholder: validate.mjs requires a non-empty gates.merge. Nothing extra runs before a push; this is the member docs check, already green per row, and CI runs the whole suite on push."
+      }
+    ],
+    "release": [
+      {
         "id": "verify-all",
         "argv": [
           "npm",
@@ -163,10 +174,8 @@
         ],
         "stdout_to": "{scratch}/verify.log",
         "minutes": 10,
-        "note": "Once before a push, not per row; push only on the owner's yes. Read the log, never re-run it to read. &&-chained: a pass of docs:check proves every step."
-      }
-    ],
-    "release": [
+        "note": "Optional local full run, not a pre-push step (GitHub CI runs the whole suite on push to main). Read the log, never re-run it to read. &&-chained: a pass of docs:check proves every step."
+      },
       {
         "id": "verify-live",
         "argv": [
@@ -237,7 +246,9 @@
     }
   ],
   "accept_notes": [
-    "Per row: the member runs only the tests of the package it touched; a fresh reviewer subagent reads the diff, the brief and the evidence and re-runs those tests; then the leader merges.",
+    "Per row: the member runs only the tests of the package it touched; a fresh reviewer subagent reads the diff, the brief and the evidence and re-runs those tests, plus test:scripts when scripts/ changed (CI does not run it); then the leader merges.",
+    "Before a push nothing extra runs: GitHub CI (ci.yml, push to main) runs the whole suite, and a red CI is fixed first.",
+    "Live servers are built or installed (a build in the main tree, mcp:update, serve-http restart) only after CI is green on the pushed SHA.",
     "One INDEX_VERSION bump per wave, assigned by the leader; a member never bumps it on its own.",
     "No measurement on the live served process; use a scratch port and a scratch deploy root."
   ],
@@ -245,7 +256,7 @@
     "Never rm -r a worktree or its node_modules: it deletes through junctions into main.",
     "Never npm install in a worktree: it writes through the junctions into main.",
     "Never a bare git worktree remove: use scripts/worktree.mjs remove, which unlinks junctions first.",
-    "verify:all runs once before a push, not per row; push only on the owner's yes.",
+    "verify:all is an optional local full run, not a pre-push step; CI runs the whole suite on push, and verify:live stays the release check.",
     "Fallback from codebase-index to grep files an MCP-ISSUE in the same turn (.claude/rules/mcp-hard-mode.md).",
     "Rows that add an MCP-ISSUE all regenerate the one registry file: merge them in order; a later row merges main and re-runs issue-index.",
     "Only the leader restarts the live server (deploy.serve-http-restart); a member never kills or restarts the owner's served process; tests use a scratch port and a scratch deploy root.",
