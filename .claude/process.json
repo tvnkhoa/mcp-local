@@ -110,7 +110,7 @@
             "packages/**"
           ]
         },
-        "note": "Runs exactly the harnesses the diff maps to through scripts/test-map.json plus the always-run scripts (--mapped-only; add --list to preview the same selection). A changed file missing from test-map.json is printed as a WARNING and selects nothing: report it (add it to the map in the same row when it is in scope); an unresolvable base exits 2; exit 3 when the mapped selection exceeds --max (default 12), nothing run. Otherwise exit non-zero only on a harness failure. Never run the whole suite as a member: it runs once at the merge gate."
+        "note": "Runs exactly the harnesses the diff maps to through scripts/test-map.json plus the always-run scripts (--mapped-only; add --list to preview the same selection). A changed file missing from test-map.json is printed as a WARNING and selects nothing: report it (add it to the map in the same row when it is in scope); an unresolvable base exits 2; exit 3 when the mapped selection exceeds --max (default 12), nothing run. Otherwise exit non-zero only on a harness failure. Never run the whole suite as a member: the leader runs verify:all once before the push."
       },
       {
         "id": "contracts",
@@ -153,222 +153,7 @@
         ]
       }
     ],
-    "accept": [],
     "merge": [
-      {
-        "id": "single-server-typecheck",
-        "argv": [
-          "npm",
-          "run",
-          "typecheck"
-        ],
-        "cwd": "{server}",
-        "for_each": {
-          "var": "server",
-          "values": [
-            "codebase-index-mcp",
-            "postgres-mcp",
-            "sqlserver-mcp",
-            "observe-mcp",
-            "bitbucket-mcp"
-          ],
-          "only_touched": true
-        },
-        "when": {
-          "change": [
-            "single-server"
-          ]
-        },
-        "note": "Case (a): one server only - that server's narrow targets."
-      },
-      {
-        "id": "single-server-test",
-        "argv": [
-          "npm",
-          "test"
-        ],
-        "cwd": "{server}",
-        "for_each": {
-          "var": "server",
-          "values": [
-            "postgres-mcp",
-            "sqlserver-mcp",
-            "observe-mcp",
-            "bitbucket-mcp"
-          ],
-          "only_touched": true
-        },
-        "when": {
-          "change": [
-            "single-server"
-          ]
-        }
-      },
-      {
-        "id": "ci-changed",
-        "argv": [
-          "node",
-          "scripts/run-tests.mjs",
-          "--changed",
-          "{base?}"
-        ],
-        "cwd": "codebase-index-mcp",
-        "when": {
-          "change": [
-            "single-server"
-          ],
-          "paths": [
-            "codebase-index-mcp/**"
-          ]
-        },
-        "note": "Runs once per push wave (suite_once_per_wave), for the single-server and the shared case alike; the shared-case entry below is the same command, not a second run."
-      },
-      {
-        "id": "verify-packages",
-        "argv": [
-          "npm",
-          "run",
-          "verify:packages"
-        ],
-        "when": {
-          "change": [
-            "shared"
-          ],
-          "paths": [
-            "packages/**",
-            "scripts/**",
-            "package.json",
-            "tsconfig*.json"
-          ]
-        },
-        "note": "Case (b) from here on. scripts/heavy-lock.mjs serialises it; add no lock."
-      },
-      {
-        "id": "build-servers",
-        "argv": [
-          "npm",
-          "run",
-          "build:servers"
-        ],
-        "when": {
-          "change": [
-            "shared"
-          ]
-        }
-      },
-      {
-        "id": "typecheck-servers",
-        "argv": [
-          "npm",
-          "run",
-          "typecheck:servers"
-        ],
-        "when": {
-          "change": [
-            "shared"
-          ]
-        }
-      },
-      {
-        "id": "server-tests-but-ci-harness",
-        "argv": [
-          "npm",
-          "test"
-        ],
-        "cwd": "{server}",
-        "for_each": {
-          "var": "server",
-          "values": [
-            "postgres-mcp",
-            "sqlserver-mcp",
-            "observe-mcp",
-            "bitbucket-mcp"
-          ]
-        },
-        "when": {
-          "change": [
-            "shared"
-          ]
-        },
-        "note": "Every server's tests except codebase-index's harness suite."
-      },
-      {
-        "id": "ci-unit",
-        "argv": [
-          "npm",
-          "run",
-          "test:unit"
-        ],
-        "cwd": "codebase-index-mcp",
-        "when": {
-          "change": [
-            "shared"
-          ]
-        }
-      },
-      {
-        "id": "ci-changed",
-        "argv": [
-          "node",
-          "scripts/run-tests.mjs",
-          "--changed",
-          "{base?}"
-        ],
-        "cwd": "codebase-index-mcp",
-        "when": {
-          "change": [
-            "shared"
-          ]
-        },
-        "note": "Once per push wave: if the single-server entry above already ran for this wave, do not run it again."
-      },
-      {
-        "id": "contracts",
-        "argv": [
-          "npm",
-          "run",
-          "contracts:check"
-        ],
-        "when": {
-          "change": [
-            "shared",
-            "tool-schema"
-          ]
-        },
-        "note": "Boots every server from dist: in a fresh worktree it fails 'dist not found' unless build:servers ran first (shared changes run it above; a tool-schema-only change must run it before this)."
-      },
-      {
-        "id": "generate",
-        "argv": [
-          "npm",
-          "run",
-          "generate:check"
-        ],
-        "when": {
-          "change": [
-            "shared",
-            "manifest",
-            "docs"
-          ]
-        }
-      },
-      {
-        "id": "docs",
-        "argv": [
-          "npm",
-          "run",
-          "docs:check"
-        ],
-        "when": {
-          "change": [
-            "shared",
-            "manifest",
-            "docs"
-          ]
-        }
-      }
-    ],
-    "release": [
       {
         "id": "verify-all",
         "argv": [
@@ -378,8 +163,10 @@
         ],
         "stdout_to": "{scratch}/verify.log",
         "minutes": 10,
-        "note": "Read the log; never re-run it to read. &&-chained: a pass of docs:check proves every step."
-      },
+        "note": "Once before a push, not per row; push only on the owner's yes. Read the log, never re-run it to read. &&-chained: a pass of docs:check proves every step."
+      }
+    ],
+    "release": [
       {
         "id": "verify-live",
         "argv": [
@@ -436,34 +223,6 @@
     },
     "tracker_note": "test:scripts' skills test only counts when run from the main tree. Never run a generator in a worktree whose @mcp/* resolves into the main tree."
   },
-  "scope_companions": [
-    {
-      "when": "packages/manifest/**",
-      "add_paths": [
-        "*/.env.example",
-        "*/README.md",
-        "*/skill/SKILL.md"
-      ]
-    },
-    {
-      "when": "adds:defect",
-      "add_paths": [
-        "codebase-index-mcp/docs/mcp-codebase-index-issue-registry.md"
-      ]
-    },
-    {
-      "when": "adds:tool-schema",
-      "add_paths": [
-        "contracts/*.json"
-      ]
-    },
-    {
-      "when": "adds:harness",
-      "add_paths": [
-        "codebase-index-mcp/scripts/test-map.json"
-      ]
-    }
-  ],
   "deploy": [
     {
       "id": "serve-http-restart",
@@ -478,8 +237,7 @@
     }
   ],
   "accept_notes": [
-    "The whole harness suite runs once, at the merge gate (suite_once_per_wave); a member runs only its touched harnesses.",
-    "A row on a server-thread, worker or lock path gets a CI run on its branch before accept: after the owner's yes to push the branch, `gh workflow run CI --ref wt/<name>` (ci.yml has workflow_dispatch).",
+    "Per row: the member runs only the tests of the package it touched; a fresh reviewer subagent reads the diff, the brief and the evidence and re-runs those tests; then the leader merges.",
     "One INDEX_VERSION bump per wave, assigned by the leader; a member never bumps it on its own.",
     "No measurement on the live served process; use a scratch port and a scratch deploy root."
   ],
@@ -487,7 +245,7 @@
     "Never rm -r a worktree or its node_modules: it deletes through junctions into main.",
     "Never npm install in a worktree: it writes through the junctions into main.",
     "Never a bare git worktree remove: use scripts/worktree.mjs remove, which unlinks junctions first.",
-    "verify:all only before a release or when the owner asks; a packages/* change uses the reduced merge gate.",
+    "verify:all runs once before a push, not per row; push only on the owner's yes.",
     "Fallback from codebase-index to grep files an MCP-ISSUE in the same turn (.claude/rules/mcp-hard-mode.md).",
     "Rows that add an MCP-ISSUE all regenerate the one registry file: merge them in order; a later row merges main and re-runs issue-index.",
     "Only the leader restarts the live server (deploy.serve-http-restart); a member never kills or restarts the owner's served process; tests use a scratch port and a scratch deploy root.",
