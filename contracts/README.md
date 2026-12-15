@@ -53,19 +53,19 @@ Reproducibility is the whole value; a snapshot that varies per machine is noise.
 
 | Server | Tools | Advertises annotations |
 |---|---|---|
-| `codebase-index` | 43 | **yes** — migrated to `@mcp/sdk` (S-31…S-33) |
+| `codebase-index` | 46 | **yes** — migrated to `@mcp/sdk` (S-31…S-33) |
 | `postgres-mcp` | 22 | **yes** — migrated to `@mcp/sdk` (S-25) |
 | `observe-mcp` | 10 | **yes** — migrated to `@mcp/sdk` (S-24) |
 | `bitbucket-mcp` | 26 | **yes** — migrated to `@mcp/sdk` (S-23) |
 | `sqlserver-mcp` | 14 | **yes** — built on `@mcp/sdk` |
-| **Total** | **115** | all five |
+| **Total** | **118** | all five |
 
 Servers on `@mcp/sdk` advertise MCP annotation hints (`readOnlyHint` / `idempotentHint` /
 `destructiveHint` / `openWorldHint`), which the SDK derives from each tool's declared annotations.
 In every migration so far this was an **additive** contract change, reviewed via the snapshot diff: names,
 descriptions and input schemas stayed byte-identical.
 
-Clients use these hints to decide what may be auto-approved. Across the workspace the 21 tools marked
+Clients use these hints to decide what may be auto-approved. Across the workspace the 23 tools marked
 **not read-only** are:
 
 | Server | Not read-only | Of which destructive |
@@ -73,7 +73,7 @@ Clients use these hints to decide what may be auto-approved. Across the workspac
 | `bitbucket-mcp` | `create_pull_request`, `add_pull_request_comment`, `merge_pull_request`, `commit_files_apply`, `create_branch`, `delete_branch` | `merge_pull_request`, `delete_branch` |
 | `postgres-mcp` | `write_apply`, `write_rollback`, `migration_apply`, `migration_add`, `ddl_apply`, `ddl_create` | `write_apply`, `write_rollback`, `migration_apply`, `ddl_apply` |
 | `sqlserver-mcp` | `execute_routine`, `write_preview`, `write_apply` | `execute_routine`, `write_apply` |
-| `codebase-index` | `index_repository`, `watch_repo`, `refactor_replace_apply`, `refactor_replace_rollback`, `refactor_symbol_migration`, `change_value_representation` | all but `watch_repo` |
+| `codebase-index` | `index_repository`, `watch_repo`, `refactor_replace_apply`, `refactor_replace_rollback`, `refactor_symbol_migration`, `change_value_representation`, `register_worktree`, `remove_repository` | all but `watch_repo` |
 
 `migration_add` and `ddl_create` write a new migration file and change no database; `execute_routine`
 is destructive for every routine because the catalog records nothing about whether a procedure
