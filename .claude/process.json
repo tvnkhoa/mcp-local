@@ -160,6 +160,9 @@
         "when": {
           "change": [
             "tool-schema"
+          ],
+          "paths": [
+            "packages/**"
           ]
         }
       },
@@ -177,6 +180,7 @@
           ],
           "paths": [
             "packages/manifest/**",
+            "packages/**",
             "docs/**",
             "*/README.md"
           ]
