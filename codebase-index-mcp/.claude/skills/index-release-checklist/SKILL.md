@@ -1,6 +1,6 @@
 ---
 name: index-release-checklist
-description: "Ready/blocked verdict before tagging, handing over, or reinstalling codebase-index-mcp: runs the workspace gate plus this server's extra gates (guard:no-llm-runtime, benchmark:plan:check, smoke from dist/, contracts and generated-docs drift, live re-index of a real repo) and collects the results of the full-vs-incremental conformance procedure and the security skill. Use for 'is codebase-index ready to release/ship/merge to main'. It runs the other checks; it does not replace the conformance procedure in incremental-indexing or index-security-review."
+description: "Ready/blocked verdict before tagging, handing over, or reinstalling codebase-index-mcp: runs this server's extra gates (guard:no-llm-runtime, benchmark:plan:check, smoke from dist/, contracts and generated-docs drift, live re-index of a real repo) and collects the results of the full-vs-incremental conformance procedure and the security skill. Use for 'is codebase-index ready to release/ship/merge to main'. It runs the other checks; it does not replace the conformance procedure in incremental-indexing or index-security-review."
 ---
 
 # Index Release Checklist

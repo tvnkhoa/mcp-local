@@ -34,6 +34,19 @@
         "note": "required in a fresh worktree before guard:all/docs:check (packages/*/dist missing)"
       },
       {
+        "id": "verify-packages",
+        "argv": [
+          "npm",
+          "run",
+          "verify:packages"
+        ],
+        "when": {
+          "paths": [
+            "packages/**"
+          ]
+        }
+      },
+      {
         "id": "guard-all",
         "argv": [
           "npm",
@@ -60,6 +73,31 @@
           ],
           "only_touched": true
         }
+      },
+      {
+        "id": "server-typecheck-packages",
+        "argv": [
+          "npm",
+          "run",
+          "typecheck"
+        ],
+        "cwd": "{server}",
+        "for_each": {
+          "var": "server",
+          "values": [
+            "codebase-index-mcp",
+            "postgres-mcp",
+            "sqlserver-mcp",
+            "observe-mcp",
+            "bitbucket-mcp"
+          ]
+        },
+        "when": {
+          "paths": [
+            "packages/**"
+          ]
+        },
+        "note": "A packages/* change reaches every server, so each one is typechecked, not only the touched ones."
       },
       {
         "id": "server-unit",
