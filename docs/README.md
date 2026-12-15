@@ -1,6 +1,6 @@
 # Documentation
 
-Six MCP servers on a six-package platform. **This page is the entry point** — every document in the
+Five MCP servers on a six-package platform. **This page is the entry point** — every document in the
 repository is reachable from here in at most two hops.
 
 Every number in these documents should be re-derivable from a named command. Where one is not, treat
@@ -24,7 +24,7 @@ it as a bug and re-derive it — counts drift, commands do not.
 |---|---|---|
 | **[guides/](guides/README.md)** | Getting running | Onboarding |
 | **[development/](development/README.md)** | The working loop | Workflow · CI · Backlog |
-| **[servers/](servers/README.md)** | The six servers | Server development · Tool development · links to all six server READMEs |
+| **[servers/](servers/README.md)** | The five servers | Server development · Tool development · links to all five server READMEs |
 | **[architecture/](architecture/README.md)** | The shape, and why | As built · Target architecture (§9 reconciles them) |
 | **[reference/](reference/README.md)** | Normative lookups | Conventions · Folder convention · Dependency rules · Packages |
 | **[decisions/](decisions/README.md)** | The ADR log | 0001 native deps · 0002 SQL token lists · 0003 one `.gitignore` · 0004 T-SQL guardrails · 0005 the DDL lane · 0006 the T-SQL write lane |
@@ -66,9 +66,9 @@ Documents that live next to the code they describe, rather than in `docs/`.
 | [`../CLAUDE.md`](../CLAUDE.md) · [`../AGENTS.md`](../AGENTS.md) | Agent guidance: constraints, env reference, MCP-first operating rules |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | Dated entries, with the introducing commit named |
 | `../.claude/rules/` | Always-on policy, loaded by scope rather than by link: [`mcp-hard-mode`](../.claude/rules/mcp-hard-mode.md) (MCP-first operating rules) · [`mcp-base`](../.claude/rules/mcp-base.md) · [`typescript-mcp`](../.claude/rules/typescript-mcp.md) · [`db-guardrails`](../.claude/rules/db-guardrails.md) · [`codebase-index`](../.claude/rules/codebase-index.md) |
-| `../.claude/skills/` | MCP **authoring** skills. The four **operational** skills are generated per server from `<server>/skill/SKILL.md` and are gitignored — edit the template, then `npm run mcp:update` |
+| `../.claude/skills/` | MCP **authoring** skills. The five **operational** skills are generated per server from `<server>/skill/SKILL.md` and are gitignored — edit the template, then `npm run mcp:update` |
 | `../packages/<name>/README.md` | Per-package reference — all six linked from [Reference › Packages](reference/packages.md) |
-| `../<server>/README.md` | Per-server reference — all four linked from [Servers](servers/README.md) |
+| `../<server>/README.md` | Per-server reference — all five linked from [Servers](servers/README.md) |
 | [`../contracts/README.md`](../contracts/README.md) | What the golden `tools/list` snapshots are, and how to update them |
 
 ---
