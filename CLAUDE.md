@@ -91,10 +91,9 @@ handshake with placeholder env, which catches a module that compiles but cannot 
 (`.github/workflows/ci.yml`, Windows + Node 22) adds `install:servers` and `benchmark:plan:check` and
 drops `test:scripts` — `docs/development/ci.md`.
 
-**A `packages/*` change** runs the narrow set per row: `verify:packages`, every server's build + typecheck,
-every server's tests except codebase-index's harness suite, codebase-index's touched `test:*`,
-`contracts:check`, `generate:check`, `docs:check`. The reviewer re-runs it; there is no extra gate
-before the push, because CI runs the whole suite on push.
+**A `packages/*` change** runs the narrow set per row: `verify:packages`, `contracts:check`,
+`generate:check`, `docs:check` and every server's `typecheck`. The reviewer re-runs it; CI runs the
+rest, and there is no extra gate before the push, because CI runs the whole suite on push.
 
 **In a git worktree**, use `node scripts/worktree.mjs add <name> [--base <sha>] [--no-build]` (creates
 `../mcp-local-wt-<name>` on branch `wt/<name>`), `list`, and `remove <name> [--force]`. `add` makes each
@@ -189,7 +188,7 @@ Adding a server: `npm run new:server -- --key <name>`, then append it to
 > `scripts/` entry point needs it too — on a fresh clone run `npm run build:packages` first (`setup`
 > does it for you). `scripts/lib/manifest.mjs` is a re-export shim (S-34); edit the package.
 
-**Local dev cycle:** `cd codebase-index-mcp && npm run build`, then restart the server with `/mcp`;
+**Local dev cycle:** a build of the main tree or a restart of the served process happens only after CI is green on the pushed SHA; a worktree build for testing is fine at any time. `cd codebase-index-mcp && npm run build`, then restart the server with `/mcp`;
 tool calls hit the new build directly. Served over HTTP (`scripts/serve-http.mjs`, one process for every
 session), `/mcp` only reconnects: restart the served process to load the build, and restart each Claude session after switching a server's transport (`/mcp` leaves the old stdio child running) — `docs/development/workflow.md` §9.
 
