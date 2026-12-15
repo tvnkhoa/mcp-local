@@ -62,13 +62,19 @@ npm run test:<name>            # one harness
 ### Verification (workspace root)
 
 ```bash
-npm run verify:all     # the full gate: packages + servers + contracts + generated docs
-npm run verify:live    # live smoke tests. NEEDS REAL CREDENTIALS; not in CI — run before a release
+npm run verify:all     # optional local full run: packages + servers + contracts + generated docs
+npm run verify:live    # live smoke tests. NEEDS REAL CREDENTIALS; not in CI — the release check
 ```
 
+**The pre-push rule** (owner, 15 Dec, all repos): per row, the touched package's tests plus a fresh
+reviewer that re-runs them (and `test:scripts` when `scripts/` changed, because CI does not run it).
+Before a push nothing extra runs: GitHub CI (`ci.yml`, push to `main`) runs the whole suite, and a red CI
+is fixed first. Live servers are built or installed (a build in the main tree, `mcp:update`, a
+`serve-http` restart) only after CI is green on the pushed SHA. `verify:all` is no longer a pre-push step.
+
 **`verify:all` takes ~10 minutes** (codebase-index alone runs ~58 sequential harnesses). **Do not
-run it for a change confined to one server** — only when the change reaches other servers (shared
-`packages/*`, `scripts/*`, root config, or several servers). When it is warranted, run it once,
+run it for a change confined to one server**; use it only as an optional local full run when a change
+reaches other servers (shared `packages/*`, `scripts/*`, root config, or several servers). When you do, run it once,
 piped to a file (`npm run verify:all > <scratch>/verify.log 2>&1`), and read
 that file for follow-ups — never re-run it to grep output. It is `&&`-chained, so a pass from the last
 step (`docs:check`) proves every earlier one. If it fails but the narrow target passes, read the
@@ -85,10 +91,10 @@ handshake with placeholder env, which catches a module that compiles but cannot 
 (`.github/workflows/ci.yml`, Windows + Node 22) adds `install:servers` and `benchmark:plan:check` and
 drops `test:scripts` — `docs/development/ci.md`.
 
-**A `packages/*` change uses the reduced gate** (owner, 27 Oct: "lần sau dùng bản rút gọn"): `verify:packages`,
-every server's build + typecheck, every server's tests except codebase-index's harness suite, codebase-index's
-touched `test:*`, `contracts:check`, `generate:check`, `docs:check`. `verify:all` only before a release or
-when the owner asks; when several rows land the same day, gate once after the last merge, before the push.
+**A `packages/*` change** runs the narrow set per row: `verify:packages`, every server's build + typecheck,
+every server's tests except codebase-index's harness suite, codebase-index's touched `test:*`,
+`contracts:check`, `generate:check`, `docs:check`. The reviewer re-runs it; there is no extra gate
+before the push, because CI runs the whole suite on push.
 
 **In a git worktree**, use `node scripts/worktree.mjs add <name> [--base <sha>] [--no-build]` (creates
 `../mcp-local-wt-<name>` on branch `wt/<name>`), `list`, and `remove <name> [--force]`. `add` makes each
@@ -100,7 +106,7 @@ keeps the branch. Never `rm -r` a worktree or a node_modules in one (it follows 
 never `npm install` in one (it writes through the junctions).
 `test:scripts`' skills test only counts when run from the main tree.
 
-**The suite runs once per push wave, at the merge gate** (`ci-changed`, single-server and shared alike).
+**The whole suite runs in GitHub CI on push, not locally per row.**
 A row's own gate runs only the harnesses its diff maps to via `codebase-index-mcp/scripts/test-map.json`
 (`node scripts/run-tests.mjs --changed [<base>] --mapped-only` in `codebase-index-mcp/`; add `--list` to preview).
 `--mapped-only` turns off the whole-suite fallback: a changed file missing from the map is printed as a
@@ -109,7 +115,7 @@ run, and otherwise only a harness failure exits non-zero. Without
 the flag, `--changed` still falls back to the whole suite. Stopping a runner (`run-tests.mjs`,
 `scripts/run-servers.mjs`) — a signal, a hard kill, or the shell above it killed — kills its child process
 trees and frees the heavy lock (`scripts/lib/childTree.mjs`).
-A row on a server-thread / worker / lock path also gets a CI run on its branch before accept
+A row on a server-thread / worker / lock path may also get a CI run on its branch
 (`gh workflow run CI --ref wt/<name>`, after the owner's yes to push the branch). One `INDEX_VERSION`
 bump per wave, assigned by the leader; never measure on the live served process.
 
