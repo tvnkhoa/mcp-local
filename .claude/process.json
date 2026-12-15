@@ -110,7 +110,7 @@
             "packages/**"
           ]
         },
-        "note": "Runs exactly the harnesses the diff maps to through scripts/test-map.json plus the always-run scripts (--mapped-only; add --list to preview the same selection). A changed file missing from test-map.json is printed as a WARNING and selects nothing: report it (add it to the map in the same row when it is in scope); an unresolvable base exits 2; exit 3 when the mapped selection exceeds --max (default 12), nothing run. Otherwise exit non-zero only on a harness failure. Never run the whole suite as a member: the leader runs verify:all once before the push."
+        "note": "Runs exactly the harnesses the diff maps to through scripts/test-map.json plus the always-run scripts (--mapped-only; add --list to preview the same selection). A changed file missing from test-map.json is printed as a WARNING and selects nothing: report it (add it to the map in the same row when it is in scope); an unresolvable base exits 2; exit 3 when the mapped selection exceeds --max (default 12), nothing run. Otherwise exit non-zero only on a harness failure. Never run the whole suite as a member: GitHub CI runs the whole suite on push to main."
       },
       {
         "id": "contracts",
@@ -155,17 +155,6 @@
     ],
     "merge": [],
     "release": [
-      {
-        "id": "verify-all",
-        "argv": [
-          "npm",
-          "run",
-          "verify:all"
-        ],
-        "stdout_to": "{scratch}/verify.log",
-        "minutes": 10,
-        "note": "Optional local full run, not a pre-push step (GitHub CI runs the whole suite on push to main). Read the log, never re-run it to read. &&-chained: a pass of docs:check proves every step."
-      },
       {
         "id": "verify-live",
         "argv": [
