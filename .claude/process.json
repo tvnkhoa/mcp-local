@@ -153,17 +153,7 @@
         ]
       }
     ],
-    "merge": [
-      {
-        "id": "docs",
-        "argv": [
-          "npm",
-          "run",
-          "docs:check"
-        ],
-        "note": "Placeholder: validate.mjs requires a non-empty gates.merge. Nothing extra runs before a push; this is the member docs check, already green per row, and CI runs the whole suite on push."
-      }
-    ],
+    "merge": [],
     "release": [
       {
         "id": "verify-all",
