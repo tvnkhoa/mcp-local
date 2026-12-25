@@ -76,9 +76,9 @@
  *
  * A RAM budget, not one at a time (row H-6b, 2026-11-05; "H-6b FROZEN" with wec.be, owner-approved).
  * Several runs may hold the lock at once while they fit (`heavyLockBudget.mjs`: Σ declared MB of the
- * holders + own ≤ free RAM + holders' measured working set − 8192 MB; exclusive runs; ≤ 2 harness suites;
- * one wec.be build/test). Each holder has a slot: `<lock>.holders/<token>.json` plus its own OS-owned
- * name `<lock name>-h-<token>`, listened on for the whole run. A slot is alive while that name is held
+ * holders + own ≤ free RAM + holders' measured working set − 4096 MB; exclusive runs; ≤ 7 runs at once;
+ * ≤ 2 harness suites; one wec.be build/test). Each holder has a slot: `<lock>.holders/<token>.json` plus
+ * its own OS-owned name `<lock name>-h-<token>`, listened on for the whole run. A slot is alive while that name is held
  * (the OS frees it the moment the holder dies, `taskkill /F` included; a probe that cannot tell counts as
  * alive), so a crashed holder's slot is reclaimed at the next admission, never by judgement; the file
  * scheme (macOS) judges it by pid + start time + age, as it judges the holder file. Admission is atomic:
@@ -92,6 +92,7 @@
  * holder (an older caller knows no budget). Each shared holder also runs a small keeper process that
  * re-takes the name within one poll when the holder guarding it leaves (`startNameKeeper`), so an older
  * caller gets in beside shared holders only in that ≤ 1-poll window; it never runs beside an exclusive one.
+ * Callers of a version before 25 Dec 2026 ignore the run cap and keep the 8 GiB reserve until they are gone.
  */
 
 import { execFile, spawn } from "node:child_process";

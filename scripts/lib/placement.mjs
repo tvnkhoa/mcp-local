@@ -36,24 +36,12 @@ export function isWorkspaceCheckout(dir, workspaceRoot = WORKSPACE_ROOT) {
     fs.existsSync(path.join(dir, "packages", "manifest", "src", "servers.ts"));
 }
 
-/** The configured value of a repo-bound server's repo env var, from any entry that has one. */
-export function repoBoundValue(server, entries) {
-  const name = server.repoBound?.envVar;
-  if (!name) return null;
-  for (const e of entries) {
-    const env = e?.env ?? e?.environment ?? {};
-    if (typeof env[name] === "string" && env[name] !== "") return env[name];
-  }
-  return null;
-}
-
 /**
  * Repos worth looking in for a local/project placement — bounded, never a disk scan: every project
- * Claude Code has opened (the `projects` keys of ~/.claude.json), the configured value of a
- * repo-bound server's env var, and any `extra` the caller names (`--repo`). Existing directories
- * only, one entry per path however it is spelled.
+ * Claude Code has opened (the `projects` keys of ~/.claude.json) and any `extra` the caller names
+ * (`--repo`). Existing directories only, one entry per path however it is spelled.
  */
-export function candidateRepos(server, agents, extra = []) {
+export function candidateRepos(agents, extra = []) {
   const out = new Map();
   const add = (p) => {
     if (typeof p !== "string" || p === "" || !isDir(p)) return;
@@ -61,14 +49,10 @@ export function candidateRepos(server, agents, extra = []) {
     if (!out.has(k)) out.set(k, p);
   };
   const cc = agents.find((a) => a.type === "claude-code");
-  const entries = [];
   if (cc) {
     const state = loadJsoncOrEmpty(cc.configPath);
     for (const p of Object.keys(state.projects ?? {})) add(p);
-    entries.push(...readLocalEntries(cc, server.key).map((l) => l.entry));
   }
-  for (const a of agents) entries.push(...readServerEntries(a, server.key).map((r) => r.entry));
-  add(repoBoundValue(server, entries));
   for (const p of extra) add(p);
   return [...out.values()];
 }
@@ -127,18 +111,18 @@ export function describePlacement(p) {
  * What an install should do when the operator has not said, and what it found:
  *
  *   registration  `flags.scope` when given; else the existing local/project registration (kept,
- *                 with its repo); else an existing user-scope one (kept); else the default —
- *                 `local` for a repo-bound server, `user` otherwise.
+ *                 with its repo); else an existing user-scope one (kept); else the default,
+ *                 `user`.
  *   skill         `flags.skill` when given; else an existing project skill (kept, with its repo);
  *                 else an existing user-tier skill; else the default — `project` when the
  *                 registration is local/project, `user` otherwise.
- *   repo          `flags.repo`; else the repo of a kept placement; else the repo-bound env value;
- *                 else `cwd`. Only meaningful when scope ≠ user or skill = project.
+ *   repo          `flags.repo`; else the repo of a kept placement; else `cwd`. Only meaningful
+ *                 when scope ≠ user or skill = project.
  *
  * Returns { scope, skill, repo, notes } — `notes` say what was kept and why, for printing.
  * Pure: the inputs are the flags and a `findPlacements` result.
  */
-export function planPlacement(server, { flags = {}, existing, envRepo = null, cwd = process.cwd() }) {
+export function planPlacement({ flags = {}, existing, cwd = process.cwd() }) {
   const notes = [];
   const regs = existing.registrations;
   const nonUser = regs.find((r) => r.scope !== "user");
@@ -157,7 +141,7 @@ export function planPlacement(server, { flags = {}, existing, envRepo = null, cw
       scope = "user";
       notes.push("Keeping the existing user-scope registration — pass --scope to move it.");
     } else {
-      scope = server.repoBound ? "local" : "user";
+      scope = "user";
     }
   }
 
@@ -175,7 +159,7 @@ export function planPlacement(server, { flags = {}, existing, envRepo = null, cw
     }
   }
 
-  repo ??= envRepo ?? cwd;
+  repo ??= cwd;
   return { scope, skill, repo, notes };
 }
 

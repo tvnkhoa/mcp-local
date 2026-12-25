@@ -72,7 +72,7 @@ Thêm vào block `mcpServers` (global):
 "bitbucket-mcp": {
   "type": "stdio",
   "command": "node",
-  "args": ["D:/1.SourceCode/mcp-local/bitbucket-mcp/dist/index.js"],
+  "args": ["D:/1.SourceCode/mcp-local/bitbucket-mcp/dist/bundle/index.js"],
   "env": {
     "BITBUCKET_WORKSPACE": "<workspace-slug>",
     "BITBUCKET_ACCESS_TOKEN": "<token>",

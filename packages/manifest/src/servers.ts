@@ -14,12 +14,16 @@
  *
  * This data is what `~/.claude.json` gets written from, so a "tidy-up" here silently rewrites
  * working agent configuration on the next install.
+ *
+ * `entry` is what gets registered, so for every server it is the esbuild bundle,
+ * `dist/bundle/index.js` (codebase-index: its scripts/bundle.mjs; the rest: scripts/bundle-server.mjs).
+ * One file to open instead of hundreds: unbundled, start-up took 7.5–45 s on a loaded machine with an
+ * on-access scanner, past the client's 30 s connect timeout (MCP-ISSUE-124, MCP-ISSUE-139).
  */
 
 import { toPosixPath } from "@mcp/core";
 
 import { bitbucketEnv } from "./envSpecs/bitbucket.js";
-import { boardEnv } from "./envSpecs/board-mcp.js";
 import { codebaseIndexEnv } from "./envSpecs/codebaseIndex.js";
 import { observeEnv } from "./envSpecs/observe.js";
 import { postgresEnv } from "./envSpecs/postgres.js";
@@ -95,7 +99,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "postgres-mcp",
     displayName: "PostgreSQL MCP",
     dir: "postgres-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only Postgres access with SQL guardrails; gated writes, EF Core migrations and raw-SQL DDL migrations.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -108,7 +112,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "sqlserver-mcp",
     displayName: "SQL Server MCP",
     dir: "sqlserver-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only SQL Server access across catalogs on one instance; gated stored procedures.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -121,7 +125,7 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "observe-mcp",
     displayName: "OpenObserve MCP",
     dir: "observe-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read-only log/trace search over OpenObserve for the CommunicationHub backend.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
@@ -134,29 +138,13 @@ export const SERVERS: readonly ServerDescriptor[] = [
     key: "bitbucket-mcp",
     displayName: "Bitbucket Cloud MCP",
     dir: "bitbucket-mcp",
-    entry: "dist/index.js",
+    entry: "dist/bundle/index.js",
     tagline: "Read repositories/pull requests and create PRs on Bitbucket Cloud.",
     build: { install: true, guards: [] },
     smokeTest: "node scripts/smoke-test.mjs",
     skillSource: "bitbucket-mcp/skill",
     tools: toolsFor("bitbucket-mcp"),
     env: bitbucketEnv
-  },
-
-  {
-    key: "board-mcp",
-    displayName: "Board MCP",
-    dir: "board-mcp",
-    entry: "dist/index.js",
-    tagline: "Thin wrapper over wec.aria's pipeline board CLI (checks/board/board.mjs): read the board, and — when enabled — claim, advance and record.",
-    build: { install: true, guards: [] },
-    smokeTest: "node scripts/smoke-test.mjs",
-    skillSource: "board-mcp/skill",
-    tools: toolsFor("board-mcp"),
-    env: boardEnv,
-    // Only the repo holding checks/board/board.mjs has a board. Installed at user scope its tools
-    // and skill reached every repo, and with writes on, a session elsewhere could claim on it.
-    repoBound: { envVar: "BOARD_REPO_ROOT" }
   }
 ];
 

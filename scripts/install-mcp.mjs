@@ -13,7 +13,7 @@
  *   node scripts/install-mcp.mjs --yes                 # non-interactive (defaults)
  *   node scripts/install-mcp.mjs --skip-smoke          # skip smoke tests
  *   node scripts/install-mcp.mjs --skill none          # register MCP config only, write no skill
- *   node scripts/install-mcp.mjs --server board-mcp --scope local --skill project --repo D:/x/repo
+ *   node scripts/install-mcp.mjs --server postgres-mcp --scope local --skill project --repo D:/x/repo
  *
  * Flags: --server <key> (repeatable), --yes/-y, --skip-smoke, --skip-build,
  *        --scope user|local|project   where Claude Code registers the server
@@ -29,9 +29,7 @@
  *   project  <repo>/.mcp.json — one repo, shared through it; absolute paths make it machine-specific
  * Skill: user = ~/.claude/skills/<key>/ + the workspace copy; project = <repo>/.claude/skills/<key>/.
  *
- * Defaults: a repo-bound server (`repoBound` in packages/manifest/src/servers.ts — board-mcp) →
- * local + project skill, the repo defaulting to its repo env var (BOARD_REPO_ROOT); every other
- * server → user + user skill. A RE-RUN keeps whatever placement it finds — a local/project
+ * Defaults: every server → user + user skill. A RE-RUN keeps whatever placement it finds — a local/project
  * registration or a project skill is never silently moved back to user scope or ~/.claude/skills.
  * Only --scope / --skill (or an interactive answer) moves a server.
  *
@@ -56,7 +54,7 @@ import {
 } from "./lib/agents.mjs";
 import { installSkill, isRenderedServerSkill, SKILL_SCOPES } from "./lib/skills.mjs";
 import {
-  SCOPES, candidateRepos, describePlacement, findPlacements, planPlacement, repoBoundValue, shadowedBy, superseded,
+  SCOPES, candidateRepos, describePlacement, findPlacements, planPlacement, shadowedBy, superseded,
 } from "./lib/placement.mjs";
 import { verifyServer } from "./lib/verify.mjs";
 import { parseArgs, resolveServers } from "./lib/cli.mjs";
@@ -117,7 +115,7 @@ function existingEnvFor(server, agents) {
   for (const agent of agents) entries.push(readServerEntry(agent, server.key));
   const cc = agents.find((a) => a.type === "claude-code");
   if (cc) entries.push(...readLocalEntries(cc, server.key).map((l) => l.entry));
-  for (const repo of candidateRepos(server, agents, ARGS.repo ? [ARGS.repo] : [])) {
+  for (const repo of candidateRepos(agents, ARGS.repo ? [ARGS.repo] : [])) {
     entries.push(readServerEntry(projectMcpJson(repo), server.key));
   }
   // An http registration carries no env: its values live in the served process's env file.
@@ -210,8 +208,8 @@ async function choose(question, options, def) {
   return def;
 }
 
-async function choosePlacement(server, agents, env) {
-  const repos = candidateRepos(server, agents, ARGS.repo ? [ARGS.repo] : []);
+async function choosePlacement(server, agents) {
+  const repos = candidateRepos(agents, ARGS.repo ? [ARGS.repo] : []);
   const existing = findPlacements(server, { agents, repos });
   for (const p of [...existing.registrations, ...existing.skills]) step(`Found: ${describePlacement(p)}`);
 
@@ -220,8 +218,7 @@ async function choosePlacement(server, agents, env) {
     skill: ARGS.skipSkill ? "none" : ARGS.skill ?? undefined,
     repo: ARGS.repo ? path.resolve(ARGS.repo) : undefined,
   };
-  const envRepo = repoBoundValue(server, [{ env }]);
-  const plan = planPlacement(server, { flags, existing, envRepo, cwd: process.env.INIT_CWD || process.cwd() });
+  const plan = planPlacement({ flags, existing, cwd: process.env.INIT_CWD || process.cwd() });
   plan.notes.forEach((n) => info(n));
 
   if (!ARGS.scope) {
@@ -229,7 +226,6 @@ async function choosePlacement(server, agents, env) {
     step("  user    — every project on this machine (~/.claude.json)");
     step("  local   — one repo only, private to you (~/.claude.json, per project; `claude mcp add -s local`)");
     step("  project — one repo, shared through <repo>/.mcp.json (absolute paths: machine-specific)");
-    if (server.repoBound) step(`  ${server.key} serves one repo (${server.repoBound.envVar}) — local is the default.`);
     plan.scope = await choose("Registration scope", SCOPES, plan.scope);
   }
   if (!ARGS.skill && !ARGS.skipSkill) {
@@ -352,7 +348,7 @@ async function installOne(server, agents) {
   const env = await collectEnv(server, agents);
 
   section("3/7  Scope and skill");
-  const { plan, existing } = await choosePlacement(server, agents, env);
+  const { plan, existing } = await choosePlacement(server, agents);
   ok(`Register: ${plan.scope}${plan.scope === "user" ? "" : ` (${toConfigPath(plan.repo)})`}   Skill: ${plan.skill}${plan.skill === "project" ? ` (${toConfigPath(plan.repo)})` : ""}`);
 
   section("4/7  Configure agents");

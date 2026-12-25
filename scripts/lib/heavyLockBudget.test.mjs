@@ -7,12 +7,12 @@ import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { acquireHeavyLock, formatHeavyLockStatus, heavyLockHoldersDir, heavyLockPipeName, heavyLockStatus, heavyLockWaitersDir, isPidAlive, LOCK_TIMEOUT_EXIT } from "./heavyLock.mjs";
-import { admit, BYPASS_MS, buildRequest, capKey, CONTAINER_CLASS_MIN_MB, declaredMb, exclusiveReason, FALLBACK_MB, FLOOR_MB, isContainerClass, isDotnet, isHarness, LONE_HEAD_MARGIN_MB, RESERVE_MB } from "./heavyLockBudget.mjs";
+import { admit, BYPASS_MS, buildRequest, capKey, CONTAINER_CLASS_MIN_MB, declaredMb, exclusiveReason, FALLBACK_MB, FLOOR_MB, isContainerClass, isDotnet, isHarness, LONE_HEAD_MARGIN_MB, RESERVE_MB, RUN_CAP } from "./heavyLockBudget.mjs";
 
 /**
  * H-6b: the RAM-budget semaphore. The rules (heavyLockBudget.mjs) are tested as pure functions; the lock
  * cases use a scratch lock (MCP_HEAVY_LOCK_PATH, which also names its pipes) and pin free RAM with
- * MCP_HEAVY_LOCK_TEST_FREE_MB, so the budget is exact: budget = free − 8192 + measured.
+ * MCP_HEAVY_LOCK_TEST_FREE_MB, so the budget is exact: budget = free − 4096 + measured.
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -186,8 +186,9 @@ test("harness suites and the wec.be cap key (P4); dotnet classes (P2)", () => {
   assert.equal(isDotnet("mcp-local/run-tests", "node run-tests.mjs"), false);
 });
 
-test("admit (P1): Σ declared + own ≤ free + measured (each at most its declaration) − 8192; exclusive and the caps", () => {
+test("admit (P1): Σ declared + own ≤ free + measured (each at most its declaration) − 4096; exclusive and the caps", () => {
   const req = (mb, extra = {}) => ({ declaredMb: mb, exclusive: false, exclusiveWhy: null, harness: false, capKey: null, ...extra });
+  assert.equal(RESERVE_MB, 4096);
   const free = RESERVE_MB + 3000;
   assert.equal(admit(req(1500), [], { freeMb: free }).ok, true);
   assert.equal(admit(req(1500), [req(1500)], { freeMb: free }).ok, true, "two small fit");
@@ -220,6 +221,18 @@ test("P1 amendment: the FIFO head alone is admitted at free ≥ declared + 2048,
   assert.equal(admit(req(1500), [], { freeMb: 100_000, head: true, legacyOccupied: true }).ok, false, "an older holder of the name still blocks");
 });
 
+test("run cap (P4): a large budget admits the 7th small run and refuses the 8th, the FIFO head and a later waiter alike", () => {
+  const req = (extra = {}) => ({ declaredMb: 100, exclusive: false, exclusiveWhy: null, harness: false, capKey: null, ...extra });
+  const holders = (n) => Array.from({ length: n }, () => req());
+  assert.equal(RUN_CAP, 7);
+  for (const head of [true, false]) {
+    assert.equal(admit(req(), holders(6), { freeMb: 100_000, head }).ok, true, `7th run, head ${String(head)}`);
+    const eighth = admit(req(), holders(7), { freeMb: 100_000, head });
+    assert.deepEqual([eighth.ok, eighth.reason], [false, "7 runs already hold the lock"], `8th run, head ${String(head)}`);
+  }
+  assert.match(admit(req({ exclusive: true, exclusiveWhy: "x" }), holders(7), { freeMb: 100_000, head: true }).reason, /waits for 7 holders/, "an exclusive run still waits for all");
+});
+
 // ---- the lock (scratch) ----
 
 test("two small holders are admitted together within the budget; a third that does not fit waits; status shows Σ / BUDGET", async () => {
@@ -241,7 +254,7 @@ test("two small holders are admitted together within the budget; a third that do
   );
   assert.equal(status.holders[0].nameGuard, true, "the first shared holder guards the lock name");
   assert.deepEqual([status.budget.sumMb, status.budget.budgetMb], [3000, 3000]);
-  assert.match(formatHeavyLockStatus(status), /budget: Σ 3000 MB declared \/ BUDGET 3000 MB \(free 11192 \+ measured 0 − reserve 8192\)/);
+  assert.match(formatHeavyLockStatus(status), /budget: Σ 3000 MB declared \/ BUDGET 3000 MB \(free 7096 \+ measured 0 − reserve 4096\)/);
   assert.match(formatHeavyLockStatus(status), /test\/small · 1500 MB declared \(--ram-mb\) · now unmeasured · holds the lock name/);
   a.release();
   const c = await take(lockPath, 3000, { ramMb: 1500, cmd: "c", timeoutMs: 2_000 });
@@ -263,7 +276,7 @@ test("lone head (amendment): admitted with free = declared + 2048 though below t
   await timesOut(lone(3548, { ramMb: 100, timeoutMs: 300 }));
   await timesOut(lone(RESERVE_MB + 1599, { ramMb: 100, timeoutMs: 300 }));
   const two = await lone(RESERVE_MB + 1600, { ramMb: 100, timeoutMs: 2_000 });
-  assert.equal(two.acquired, true, "beside a holder: Σ 1600 ≤ free − 8192");
+  assert.equal(two.acquired, true, "beside a holder: Σ 1600 ≤ free − 4096");
   one.release();
   two.release();
 });
@@ -331,6 +344,24 @@ test("at most two harness suites at once, whatever the budget", async () => {
   const other = await take(lockPath, 30_000, { cmd: "node build.mjs", timeoutMs: 2_000 });
   assert.equal(other.acquired, true, "a non-harness run still fits");
   for (const l of [one, two, other]) l.release();
+});
+
+test("at most 7 runs at once, whatever the budget: the 8th waits, a nested run takes no slot, and a release admits the 8th", async () => {
+  const lockPath = tempLock();
+  const held = [];
+  for (const cmd of ["a", "b", "c", "d", "e", "f", "g"]) held.push(await take(lockPath, 100_000, { ramMb: 100, cmd, timeoutMs: 5_000 }));
+  const nested = await take(lockPath, 100_000, { ramMb: 100, cmd: "nested", timeoutMs: 5_000, env: { ...envFor(lockPath, 100_000), MCP_HEAVY_LOCK_TOKEN: held[6].token } });
+  assert.match(nested.reason, /^held by parent/, "a run inside its parent's hold is not counted");
+  const lines = [];
+  let admitted = false;
+  const eighth = take(lockPath, 100_000, { ramMb: 100, cmd: "h", timeoutMs: 20_000, log: (l) => lines.push(l) }).then((l) => ((admitted = true), l));
+  await until(() => admitted || tickets(lockPath).some((t) => t.cmd === "h" && /7 runs already hold the lock/.test(t.waiting ?? "")));
+  assert.equal(admitted, false, "the 8th waits");
+  assert.match(lines.join("\n"), /7 runs already hold the lock/);
+  held.shift().release();
+  const h = await eighth;
+  assert.equal(h.acquired, true, "admitted once one of the 7 releases");
+  for (const l of [...held, h]) l.release();
 });
 
 test("wec.be: one build/test at a time (per-repo cap 1) whatever the budget; other dotnet runs are not capped by it", async () => {

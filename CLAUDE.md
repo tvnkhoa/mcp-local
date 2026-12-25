@@ -4,7 +4,7 @@ Guidance for Claude Code when working in this repository.
 
 ## Workspace Overview
 
-Six independent MCP servers — **not** a monorepo with shared packages. Each has its own
+Five independent MCP servers — **not** a monorepo with shared packages. Each has its own
 `package.json`, `tsconfig.json` and `dist/`; all are TypeScript 5.7+ ESM on `@modelcontextprotocol/sdk`.
 Every server is read-only by default; each write path is behind its own env flag.
 
@@ -15,7 +15,6 @@ Every server is read-only by default; each write path is behind its own env flag
 | `sqlserver-mcp/` | Microsoft SQL Server, T-SQL guardrails; gated write lane | **The unit of work is a catalog, not the server** |
 | `observe-mcp/` | OpenObserve logs/traces for CommunicationHub / CRM | **Service identity is resolved, not raw** |
 | `bitbucket-mcp/` | Repos, commits, source, PRs and **pipelines**; gated PR create/comment/merge, server-side commits, scratch branches | No server-side branch protection, so merge-commit-only and never-force live in the tools. Pipelines are read-only. Bitbucket's `x..y` is head-first: build it only via `buildCompareSpec` |
-| `board-mcp/` | Thin wrapper over wec.aria's pipeline board CLI (`checks/board/board.mjs`); writes gated by `BOARD_WRITE_ENABLED` | **Not a second board**: execFile with an args array, no rule re-implemented. Gate words go in as `--gate` with the caller's session UUID as `--as` — proof the owner typed them in that session, not that the caller is that session |
 
 Details that cost time if you learn them the hard way:
 
@@ -45,7 +44,7 @@ Details that cost time if you learn them the hard way:
 ## Commands
 
 ```bash
-# per server — all six answer to the same four scripts (plus start, dev)
+# per server — all five answer to the same four scripts (plus start, dev)
 cd <server> && npm run build | typecheck | test | smoke
 
 # codebase-index-mcp extras
@@ -63,13 +62,19 @@ npm run test:<name>            # one harness
 ### Verification (workspace root)
 
 ```bash
-npm run verify:all     # the full gate: packages + servers + contracts + generated docs
-npm run verify:live    # live smoke tests. NEEDS REAL CREDENTIALS; not in CI — run before a release
+npm run verify:all     # optional local full run: packages + servers + contracts + generated docs
+npm run verify:live    # live smoke tests. NEEDS REAL CREDENTIALS; not in CI — the release check
 ```
 
+**The pre-push rule** (owner, 15 Dec, all repos): per row, the touched package's tests plus a fresh
+reviewer that re-runs them (and `test:scripts` when `scripts/` changed, because CI does not run it).
+Before a push nothing extra runs: GitHub CI (`ci.yml`, push to `main`) runs the whole suite, and a red CI
+is fixed first. Live servers are built or installed (a build in the main tree, `mcp:update`, a
+`serve-http` restart) only after CI is green on the pushed SHA. `verify:all` is no longer a pre-push step.
+
 **`verify:all` takes ~10 minutes** (codebase-index alone runs ~58 sequential harnesses). **Do not
-run it for a change confined to one server** — only when the change reaches other servers (shared
-`packages/*`, `scripts/*`, root config, or several servers). When it is warranted, run it once,
+run it for a change confined to one server**; use it only as an optional local full run when a change
+reaches other servers (shared `packages/*`, `scripts/*`, root config, or several servers). When you do, run it once,
 piped to a file (`npm run verify:all > <scratch>/verify.log 2>&1`), and read
 that file for follow-ups — never re-run it to grep output. It is `&&`-chained, so a pass from the last
 step (`docs:check`) proves every earlier one. If it fails but the narrow target passes, read the
@@ -80,16 +85,16 @@ Per change, run only the narrow targets that cover it: `test:unit`, the touched 
 `node scripts/run-servers.mjs <script> [--server <key>]`. Wider: `verify:packages`, `verify:servers`,
 `test:servers`.
 
-`verify:all` is **credential-free**; `contracts:check` boots all six servers over a real stdio
+`verify:all` is **credential-free**; `contracts:check` boots all five servers over a real stdio
 handshake with placeholder env, which catches a module that compiles but cannot load. It runs from
 `dist/`, so in a fresh worktree run `npm run build:servers` first or it fails "dist not found". CI
 (`.github/workflows/ci.yml`, Windows + Node 22) adds `install:servers` and `benchmark:plan:check` and
 drops `test:scripts` — `docs/development/ci.md`.
 
-**A `packages/*` change uses the reduced gate** (owner, 27 Oct: "lần sau dùng bản rút gọn"): `verify:packages`,
-every server's build + typecheck, every server's tests except codebase-index's harness suite, codebase-index's
-touched `test:*`, `contracts:check`, `generate:check`, `docs:check`. `verify:all` only before a release or
-when the owner asks; when several rows land the same day, gate once after the last merge, before the push.
+**A `packages/*` change** runs the narrow set per row: `verify:packages`, `guard:all`, `contracts:check`,
+`generate:check`, `docs:check`, every server's `typecheck` and codebase-index's mapped harnesses
+(`node scripts/run-tests.mjs --changed <base> --mapped-only`, below). The reviewer re-runs it; CI runs
+the rest, and there is no extra gate before the push, because CI runs the whole suite on push.
 
 **In a git worktree**, use `node scripts/worktree.mjs add <name> [--base <sha>] [--no-build]` (creates
 `../mcp-local-wt-<name>` on branch `wt/<name>`), `list`, and `remove <name> [--force]`. `add` makes each
@@ -101,15 +106,16 @@ keeps the branch. Never `rm -r` a worktree or a node_modules in one (it follows 
 never `npm install` in one (it writes through the junctions).
 `test:scripts`' skills test only counts when run from the main tree.
 
-**The suite runs once per push wave, at the merge gate** (`ci-changed`, single-server and shared alike).
+**The whole suite runs in GitHub CI on push, not locally per row.**
 A row's own gate runs only the harnesses its diff maps to via `codebase-index-mcp/scripts/test-map.json`
 (`node scripts/run-tests.mjs --changed [<base>] --mapped-only` in `codebase-index-mcp/`; add `--list` to preview).
 `--mapped-only` turns off the whole-suite fallback: a changed file missing from the map is printed as a
-warning and runs nothing, an unresolvable base exits 2, and only a harness failure exits non-zero. Without
+warning and runs nothing, an unresolvable base exits 2, it exits 3 when the mapped selection exceeds `--max` (default 12), nothing
+run, and otherwise only a harness failure exits non-zero. Without
 the flag, `--changed` still falls back to the whole suite. Stopping a runner (`run-tests.mjs`,
 `scripts/run-servers.mjs`) — a signal, a hard kill, or the shell above it killed — kills its child process
 trees and frees the heavy lock (`scripts/lib/childTree.mjs`).
-A row on a server-thread / worker / lock path also gets a CI run on its branch before accept
+A row on a server-thread / worker / lock path may also get a CI run on its branch
 (`gh workflow run CI --ref wt/<name>`, after the owner's yes to push the branch). One `INDEX_VERSION`
 bump per wave, assigned by the leader; never measure on the live served process.
 
@@ -118,13 +124,13 @@ bump per wave, assigned by the leader; never measure on the live served process.
 Each server's `.env.example`, the `<!-- BEGIN/END GENERATED -->` blocks in its `README.md`, and its
 `tools` list are **rendered from `@mcp/manifest`**: edit the manifest, then `npm run generate:all`
 (`generate:check` fails on drift). Env vars are declared once, in
-`packages/manifest/src/envSpecs/<server>.ts` — **165** across the six servers (55/35/25/31/16/3).
+`packages/manifest/src/envSpecs/<server>.ts` — **162** across the five servers (55/35/25/31/16).
 `observe-mcp/docs/service-catalog.json` is generated by `catalog:refresh` against live OpenObserve and
 is **not** part of `generate:all`.
 
 ## Architecture
 
-All six servers use `src/{tools,resources,prompts,middleware,services,repositories,config,types}/`
+All five servers use `src/{tools,resources,prompts,middleware,services,repositories,config,types}/`
 plus `src/index.ts`; a slot exists only where the server has that concern.
 
 For `codebase-index-mcp` — graph model, refactor engine, extractor naming and gotchas — read
@@ -172,9 +178,8 @@ npm run mcp:update -- --all
 
 Each server's native skill is rendered from its committed `<server>/skill/SKILL.md` template.
 Placement is chosen at install: `--scope user|local|project` (`~/.claude.json`, its per-repo
-`projects[...]`, or `<repo>/.mcp.json`) and `--skill none|project|user`, with `--repo <path>`. A
-`repoBound` server (board-mcp) defaults to local + project, the rest to user + user. Re-runs,
-`mcp:update` and `mcp:doctor` **keep the placement they find**.
+`projects[...]`, or `<repo>/.mcp.json`) and `--skill none|project|user`, with `--repo <path>`. Every
+server defaults to user + user; re-runs, `mcp:update` and `mcp:doctor` **keep the placement they find**.
 
 Adding a server: `npm run new:server -- --key <name>`, then append it to
 `packages/manifest/src/servers.ts` and add `packages/manifest/src/envSpecs/<name>.ts` — see the
@@ -184,7 +189,9 @@ Adding a server: `npm run new:server -- --key <name>`, then append it to
 > `scripts/` entry point needs it too — on a fresh clone run `npm run build:packages` first (`setup`
 > does it for you). `scripts/lib/manifest.mjs` is a re-export shim (S-34); edit the package.
 
-**Local dev cycle:** `cd codebase-index-mcp && npm run build`, then restart the server with `/mcp`;
+**Local dev cycle:** a build of the main tree or a restart of the served process happens only after
+CI is green on the pushed SHA; a worktree build for testing is fine at any time.
+`cd codebase-index-mcp && npm run build`, then restart the server with `/mcp`;
 tool calls hit the new build directly. Served over HTTP (`scripts/serve-http.mjs`, one process for every
 session), `/mcp` only reconnects: restart the served process to load the build, and restart each Claude session after switching a server's transport (`/mcp` leaves the old stdio child running) — `docs/development/workflow.md` §9.
 

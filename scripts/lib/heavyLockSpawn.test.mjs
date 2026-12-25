@@ -127,3 +127,71 @@ test("escapeCmdArgument: quoted for the program's parser, every metacharacter ca
   assert.equal(escapeCmdArgument("%"), '^"^%^"');
   assert.equal(escapeCmdArgument("&", { batch: true }), '^^^"^^^&^^^"');
 });
+
+/** The CLI without --no-lock, on a scratch lock: whatever it takes or records shows up in `lockDir`. */
+function raw(args) {
+  const lockDir = scratchDir("heavy-lock-help-lock-");
+  const deployRoot = scratchDir("heavy-lock-help-deploy-");
+  const cwd = scratchDir("heavy-lock-help-cwd-");
+  const env = { ...process.env, MCP_HEAVY_LOCK_SAMPLE: "off", MCP_HEAVY_LOCK_PATH: path.join(lockDir, "heavy.lock"), MCP_HEAVY_LOCK_TIMEOUT_MS: "5000" };
+  delete env.CI;
+  delete env.MCP_HEAVY_LOCK_HELD;
+  const full = args.map((a) => (a === "<deploy-root>" ? deployRoot : a));
+  const r = spawnSync(process.execPath, [CLI, ...full], { cwd, env, encoding: "utf8" });
+  return { r, lockDir, deployRoot, cwd };
+}
+
+function assertUntouched({ lockDir, deployRoot, cwd }) {
+  assert.deepEqual(fs.readdirSync(lockDir), [], "no ticket, no holder, no history row");
+  assert.deepEqual(fs.readdirSync(deployRoot), [], "nothing deployed");
+  assert.deepEqual(fs.readdirSync(cwd), []);
+}
+
+const HELP_FORMS = [
+  ["--help"],
+  ["-h"],
+  ["--help", "--", process.execPath, "-e", "process.exit(9)"],
+  ["status", "--help"],
+  ["status", "--json", "-h"],
+  ["history", "--help"],
+  ["history", "--class", "-h"],
+  ["deploy", "--deploy-root", "<deploy-root>", "--help"],
+  ["deploy", "-h", "--deploy-root", "<deploy-root>", "--allow-dirty"],
+  ["--no-lock", "--help", "--", process.execPath, "-e", "process.exit(9)"],
+  ["--class", "x", "-h", "--", process.execPath, "-e", "process.exit(9)"]
+];
+
+test("--help / -h prints the usage on stdout, exits 0 and does nothing else", () => {
+  for (const args of HELP_FORMS) {
+    const run = raw(args);
+    const label = args.join(" ");
+    assert.equal(run.r.status, 0, `${label}: ${run.r.stderr}`);
+    assert.match(run.r.stdout, /^usage: node scripts\/heavy-lock\.mjs /, label);
+    assert.match(run.r.stdout, /heavy-lock\.mjs --help/, label);
+    assert.equal(run.r.stderr, "", label);
+    assertUntouched(run);
+  }
+});
+
+test("options with no `--` before the command: exit 2, says so with the usage, nothing queued", () => {
+  for (const args of [["--class", "x", process.execPath, "-e", "0"], ["--no-lock", process.execPath, "-e", "0"], ["--class", "x", "--help"]]) {
+    const run = raw(args);
+    const label = args.join(" ");
+    assert.equal(run.r.status, 2, `${label}: ${run.r.stderr}`);
+    assert.match(run.r.stderr, /^the command must follow `--`.*\nusage: node scripts\/heavy-lock\.mjs /, label);
+    assert.equal(run.r.stdout, "", label);
+    assertUntouched(run);
+  }
+});
+
+test("a --help that belongs to the command is passed to it: without `--` and after `--`", () => {
+  const dir = fixtures();
+  const command = [process.execPath, path.join(dir, "echo.js"), "--help", "-h"];
+  for (const args of [command, ["--", ...command]]) {
+    const { r } = raw(args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), ["--help", "-h"]);
+  }
+  assert.equal(raw(["--", process.execPath, "-e", "process.exit(9)", "--", "--help"]).r.status, 9);
+  assert.equal(raw([process.execPath, "-e", "process.exit(9)"]).r.status, 9);
+});

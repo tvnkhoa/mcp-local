@@ -7,8 +7,6 @@
  *   [build]  dist/index.js exists
  *   [config] registered in a detected agent — at user scope, or at Claude Code's local scope / in a
  *            repo's .mcp.json (the scope found is named) — args path matches the built entry
- *   [scope]  a repo-bound server (manifest `repoBound`) registered at user scope: a WARN, since its
- *            tools then reach every project
  *   [env]    required / group env keys are PRESENT (keys only — never prints values)
  *   [skill]  operational skill installed — in ~/.claude/skills/<key>/ + .claude/skills/<key>/, or in
  *            a repo's .claude/skills/<key>/ (named) — and identical to what the template + manifest
@@ -33,10 +31,10 @@ import path from "node:path";
 import { SERVERS, serverDirPath, serverEntryPath, deprecatedEnvInUse, evaluateEnv, evaluateEnvValues, missingToolsMessage } from "./lib/manifest.mjs";
 import { staleTargets } from "./lib/generate.mjs";
 import { toConfigPath } from "./lib/jsonc.mjs";
-import { detectAgents, readServerEntries } from "./lib/agents.mjs";
+import { detectAgents, entryRoot, entrySuffixes, readServerEntries } from "./lib/agents.mjs";
 import { verifyServer } from "./lib/verify.mjs";
 import { skillPaths, skillStatus, findOrphanedSkills } from "./lib/skills.mjs";
-import { candidateRepos, findPlacements, repoBoundValue } from "./lib/placement.mjs";
+import { candidateRepos, findPlacements } from "./lib/placement.mjs";
 import { findMissingEnvPaths } from "./lib/envPaths.mjs";
 import { parseArgs, resolveServers } from "./lib/cli.mjs";
 import { findStaleRunningServers } from "./lib/runningServers.mjs";
@@ -75,6 +73,9 @@ function findOrphanedDistModules(server) {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, item.name);
       if (item.isDirectory()) {
+        // dist/bundle/ is the esbuild bundle of the whole server (scripts/bundle-server.mjs), not a tsc
+        // twin of a source file: it has no source of its own by design.
+        if (dir === distRoot && item.name === "bundle") continue;
         walk(full);
         continue;
       }
@@ -159,7 +160,7 @@ async function checkServer(server, agents) {
 
   // build
   const entry = serverEntryPath(server);
-  if (fs.existsSync(entry)) checks.push(["build", "pass", "dist/index.js present"]);
+  if (fs.existsSync(entry)) checks.push(["build", "pass", `${server.entry} present`]);
   else { checks.push(["build", "fail", "not built"]); fix.push(`cd ${server.dir} && npm run build`); }
 
   // stale dist (backlog B-12)
@@ -216,17 +217,12 @@ async function checkServer(server, agents) {
   }
   // Local scope (Claude Code projects[...]) and repo .mcp.json registrations. A server moved there
   // on purpose is installed, not missing — report the scope it was found at.
-  const placements = findPlacements(server, { agents, repos: candidateRepos(server, agents, ARGS.repo ? [ARGS.repo] : []) });
+  const placements = findPlacements(server, { agents, repos: candidateRepos(agents, ARGS.repo ? [ARGS.repo] : []) });
   const scoped = placements.registrations.filter((r) => r.scope !== "user");
   const scopedLabel = scoped.map((r) => `${r.scope} scope (${toConfigPath(r.repo)})`).join(", ");
   if (instances.length === 0 && scoped.length > 0) {
     instances = scoped.map((r) => ({ name: `${server.key} [${r.scope}]`, entry: r.entry, suffixed: false, scoped: true }));
     agentName = "Claude Code";
-  }
-  if (server.repoBound && placements.registrations.some((r) => r.scope === "user")) {
-    const repo = repoBoundValue(server, placements.registrations.map((r) => r.entry)) ?? "<repo>";
-    checks.push(["scope", "warn", `repo-bound (${server.repoBound.envVar}) but registered at user scope — its tools reach every project`]);
-    fix.push(`node scripts/install-mcp.mjs --server ${server.key} --scope local --skill project --repo "${repo}"`);
   }
   if (instances.length === 0) {
     checks.push(["config", "warn", "not registered in any detected agent or scope"]);
@@ -251,7 +247,16 @@ async function checkServer(server, agents) {
     } else {
       checks.push(["config", "warn",
         `${label} — args path differs from built entry for: ${mismatched.map((i) => i.name).join(", ")}`]);
-      fix.push(`re-run installer to fix args path for ${server.key}`);
+      // mcp:update re-points a path that is this server's entry elsewhere, or the other of
+      // dist/index.js / dist/bundle/index.js, and keeps env; anything else needs the installer.
+      const suffixes = entrySuffixes(server.dir, server.entry);
+      const updatable = mismatched.every((i) => {
+        const args = i.entry.args || i.entry.command;
+        return (Array.isArray(args) ? args : [args]).some((a) => entryRoot(a, suffixes) !== null);
+      });
+      fix.push(updatable
+        ? `npm run mcp:update -- --server ${server.key}   (re-points the path, keeps env)`
+        : `re-run installer to fix args path for ${server.key}`);
     }
   }
 

@@ -155,7 +155,7 @@ Add to the project's `mcpServers` in `~/.claude.json` (see the workspace `CLAUDE
 "observe-mcp": {
   "type": "stdio",
   "command": "node",
-  "args": ["D:/1.SourceCode/mcp-local/observe-mcp/dist/index.js"],
+  "args": ["D:/1.SourceCode/mcp-local/observe-mcp/dist/bundle/index.js"],
   "env": { "OBSERVE_USERNAME": "...", "OBSERVE_PASSWORD": "..." }
 }
 ```

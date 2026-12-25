@@ -30,8 +30,7 @@ const SERVER_DIRS = {
   "postgres-mcp": "postgres-mcp",
   "sqlserver-mcp": "sqlserver-mcp",
   "observe-mcp": "observe-mcp",
-  "bitbucket-mcp": "bitbucket-mcp",
-  "board-mcp": "board-mcp"
+  "bitbucket-mcp": "bitbucket-mcp"
 };
 
 // Read the runtime table out of source rather than importing it: the server compiles to its own

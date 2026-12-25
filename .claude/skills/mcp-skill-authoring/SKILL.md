@@ -44,9 +44,7 @@ check, the skill renderer refuses (so `mcp:install` installs no skill), and the 
 Entry shape (`ServerDescriptor`, `packages/manifest/src/types.ts`): `key`, `displayName`, `dir`,
 `entry: "dist/index.js"`, `tagline`, `build: { install, guards: [] }` (guards = extra npm scripts
 after build, e.g. `guard:no-llm-runtime`), `smokeTest` (or `null`), `skillSource: "<dir>/skill"`,
-`tools`, `env`, and optionally `repoBound: { envVar }` for a server that serves one repo (board-mcp:
-`BOARD_REPO_ROOT`) — the installer then defaults to Claude Code local scope + a project skill in that
-repo instead of user scope + `~/.claude/skills/`.
+`tools`, `env`. The installer defaults every server to user scope + `~/.claude/skills/`.
 
 **`EnvField`** — `name`, `required` (mandatory in the type), `secret`, `default` (**written into
 `~/.claude.json` and pins the value**), `codeDefault` (documentation only — use for tuning knobs;
@@ -85,7 +83,7 @@ installed copy is stale against the template + manifest.
 
 A user-tier skill loads in every project, so keep it lean: description ≤ 400 chars, rendered body ≤
 6 KB, nothing specific to one repo, no workflow that only repeats a tool's own description.
-`scripts/lib/skills.test.mjs` pins the limits and the README pointer (repo-bound servers exempt).
+`scripts/lib/skills.test.mjs` pins the limits and the README pointer for every server.
 
 Every `tool({ arg: … })` and backticked tool name is validated against `contracts/` by `docs:check`;
 deprecated env names fail its `env-names` check.

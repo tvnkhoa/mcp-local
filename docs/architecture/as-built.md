@@ -15,7 +15,7 @@ and the SDK builder family).
 
 ## 1. Shape
 
-Four independent MCP servers over a six-package platform:
+Five independent MCP servers over a six-package platform:
 
 ```
 packages/            the platform — npm workspace, compiled with tsc -b
@@ -26,14 +26,14 @@ packages/            the platform — npm workspace, compiled with tsc -b
   cli      tier 4    the guards (`mcp-platform guard …`)
   manifest tier 5    workspace tooling data: which servers exist, their env, their tools
 
-codebase-index-mcp/  43 tools   code graph indexing and analysis      (SQLite, tree-sitter)
+codebase-index-mcp/  46 tools   code graph indexing and analysis      (SQLite, tree-sitter)
 postgres-mcp/        22 tools   PostgreSQL, read-only by default      (writes/migrations/DDL gated)
 sqlserver-mcp/       14 tools   SQL Server, read-only by default      (routine exec, writes gated)
 observe-mcp/         10 tools   OpenObserve logs and traces           (read-only)
-bitbucket-mcp/       12 tools   repos, pull requests, pipelines       (PR creation gated)
+bitbucket-mcp/       26 tools   repos, pull requests, pipelines       (PR creation gated)
 ```
 
-**101 tools and 143 env variables** in total (env: 41 / 35 / 25 / 31 / 11), both counted from
+**118 tools and 162 env variables** in total (env: 55 / 35 / 25 / 31 / 16), both counted from
 `@mcp/manifest` rather than by hand:
 
 ```bash
@@ -58,7 +58,7 @@ tier matrix lives as data in `packages/cli/src/guards/rules.ts`, so adding a pac
 explicit decision about what it may import — at review time, not later.
 
 **The contract snapshots** (`contracts/`) pin each server's `tools/list` output. `contracts:check`
-boots all six servers over a real stdio handshake with placeholder env, which is the check that
+boots all five servers over a real stdio handshake with placeholder env, which is the check that
 catches a module that compiles but cannot load. A change to a tool's shape is a reviewed diff.
 
 **The generated artifacts.** Each server's `.env.example`, the marked blocks in its `README.md`, and

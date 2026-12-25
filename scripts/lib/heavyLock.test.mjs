@@ -70,7 +70,7 @@ function cleanEnv(lockPath) {
   // No real sessions registry: a test names its own (MCP_HEAVY_LOCK_SESSIONS_FILE / sessionsFile).
   // Free RAM is pinned so the budget (H-6b) fits exactly one run of the default 1500 MB: the cases
   // written for one-at-a-time keep testing one-at-a-time; the budget cases set their own.
-  const env = { ...process.env, MCP_HEAVY_LOCK_PATH: lockPath, MCP_HEAVY_LOCK_LINEAGE: "off", MCP_HEAVY_LOCK_SAMPLE: "off", MCP_HEAVY_LOCK_SESSIONS_FILE: `${lockPath}.no-sessions.jsonl`, MCP_HEAVY_LOCK_TEST_FREE_MB: "9692" };
+  const env = { ...process.env, MCP_HEAVY_LOCK_PATH: lockPath, MCP_HEAVY_LOCK_LINEAGE: "off", MCP_HEAVY_LOCK_SAMPLE: "off", MCP_HEAVY_LOCK_SESSIONS_FILE: `${lockPath}.no-sessions.jsonl`, MCP_HEAVY_LOCK_TEST_FREE_MB: "5596" };
   delete env.CI;
   delete env.MCP_HEAVY_LOCK_TOKEN;
   return env;
