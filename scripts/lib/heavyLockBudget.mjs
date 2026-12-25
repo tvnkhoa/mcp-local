@@ -5,7 +5,7 @@
  * its admission mutex; `heavyLockHistory.mjs` re-exports the history reader and class naming from here
  * (this module imports nothing of the lock's, so the deploy copy has no import cycle).
  *
- * P1 budget  = free RAM now + Σ holders' measured working set − 8192 MB, recomputed on every poll; a
+ * P1 budget  = free RAM now + Σ holders' measured working set − 4096 MB, recomputed on every poll; a
  *            holder's working set counts at most its declared MB (a holder over its declaration has
  *            already taken that RAM out of "free"; adding it back would admit against RAM in use).
  *            Admit while Σ declared MB of the holders + own ≤ budget. Amendment (owner, 5 Nov): the FIFO
@@ -22,7 +22,8 @@
  *            it the rule is as before. A class that never grew the VM keeps exactly its old value.
  * P3 exclusive (waits for all, blocks all): `--cost large`, a .sln build, a Release publish, a Docker
  *            build, verify:all, a codebase-index run of wec.be.
- * P4 at most 2 harness suites at once (mcp-local run-tests / run-servers test / verify-*); per-repo cap 1
+ * P4 at most RUN_CAP (4) runs at once (owner, 25 Dec: the lower reserve must not pile runs onto a full CPU);
+ *            at most 2 harness suites (mcp-local run-tests / run-servers test / verify-*); per-repo cap 1
  *            for `wecbe-build:` / `wecbe-test:`, and for a dotnet run whose repo is wec.be (review M3),
  *            whatever the budget.
  */
@@ -31,11 +32,16 @@ import fs from "node:fs";
 import os from "node:os";
 import process from "node:process";
 
-export const RESERVE_MB = 8192;
+export const RESERVE_MB = 4096;
 /** P1 amendment (owner, 5 Nov): the FIFO head alone, with no other holder, needs only its declared MB + this free. */
 export const LONE_HEAD_MARGIN_MB = 2048;
 /** A later waiter may pass the FIFO head only while the head has waited less than this (P1). */
 export const BYPASS_MS = 10 * 60_000;
+/**
+ * Runs holding the lock at once, whatever the budget (P4). It counts runs, not workers: the lock cannot see how
+ * many workers a run starts, so each caller still limits its own (pytest `-n`, vitest `--maxWorkers`).
+ */
+export const RUN_CAP = 4;
 export const HARNESS_CAP = 2;
 export const P95_FACTOR = 1.5;
 export const MIN_MEASURED_RUNS = 3;
@@ -195,7 +201,7 @@ export function budgetOf(holders, { freeMb, reserveMb = RESERVE_MB }) {
  * Does `request` fit beside `holders` now? `{ ok, reason, sumMb, budgetMb }`; `sumMb` includes the
  * request. `legacyOccupied`: the lock's single name is held by an exclusive holder or by a caller of an
  * older version (which knows no budget, so it counts as exclusive). `head`: the request is the FIFO head —
- * alone (no holder at all) it is admitted when free RAM ≥ its declared MB + 2048, even below the 8192
+ * alone (no holder at all) it is admitted when free RAM ≥ its declared MB + 2048, even below the 4096
  * reserve (P1 amendment, owner 5 Nov); beside any holder the reserve applies as before.
  */
 export function admit(request, holders, { freeMb, legacyOccupied = false, reserveMb = RESERVE_MB, head = false }) {
@@ -208,6 +214,7 @@ export function admit(request, holders, { freeMb, legacyOccupied = false, reserv
   if (request.exclusive) {
     if (holders.length > 0) return no(`exclusive (${String(request.exclusiveWhy)}): waits for ${String(holders.length)} holder${holders.length === 1 ? "" : "s"}`);
   } else {
+    if (holders.length >= RUN_CAP) return no(`${String(RUN_CAP)} runs already hold the lock`);
     if (request.harness && holders.filter((h) => h.harness).length >= HARNESS_CAP) return no(`${String(HARNESS_CAP)} harness suites already run`);
     if (request.capKey !== null && holders.some((h) => h.capKey === request.capKey)) return no(`one ${request.capKey} build/test at a time`);
   }
