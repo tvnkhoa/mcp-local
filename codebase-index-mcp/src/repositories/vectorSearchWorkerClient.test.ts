@@ -585,7 +585,6 @@ test("join: a queued request that the lane has moved to (no longer liable to exp
   const a = c.search("r", "a", 5, 5_000);
   const b = c.search("r", "b", 5, 5_000);
   const queued = c.search("r", "q", 5, 5_000);
-  // Still queued: a retry does not join (it may be dropped unscanned at its deadline).
   held.get("a")!();
   await a;
   // The lane moved to q: it is being scanned now, so a retry joins it.
@@ -597,7 +596,31 @@ test("join: a queued request that the lane has moved to (no longer liable to exp
   await b;
 });
 
-// Row 12 (3): a warm whose sqlite-vec load threw dropped the connection without closing it.
+test("join: a queued request is not joined while its lane is on another scan, nor once its deadline has passed", async (t) => {
+  const held = new Map<string, () => void>();
+  const { c, spawned } = client((req, reply) => {
+    held.set(req.text, () => reply({ kind: "result", id: req.id, rows: [], ms: 1 }));
+  });
+  const searches = (text: string) => spawned.flatMap((w) => w.posted.filter((r) => r.kind === "search" && r.text === text)).length;
+  const keepAlive = hold();
+  t.after(() => clearInterval(keepAlive));
+  t.after(() => c.dispose());
+  const a = c.search("r", "a", 5, 5_000);
+  void c.search("r", "b", 5, 5_000);
+  // Queued behind a: it may be dropped unscanned at its deadline, so a retry posts its own request.
+  const queued = c.search("r", "q", 5, 20);
+  const retry = c.search("r", "q", 5, 20);
+  assert.equal(searches("q"), 2, "a still-queued request is not joined");
+  assert.deepEqual(await Promise.all([queued, retry]), [{ skipped: "budget" }, { skipped: "budget" }]);
+  // The lane moves to the first q after its deadline: the worker will drop it, so it is still not joined.
+  held.get("a")!();
+  await a;
+  void c.search("r", "q", 5, 20);
+  assert.equal(searches("q"), 3, "a request past its deadline is not joined when its lane moves to it");
+});
+
+// Row 12 (3): a warm whose sqlite-vec load threw dropped the connection without closing it (injected load: the real one
+// returns false instead of throwing).
 test("warm: a connection whose sqlite-vec load throws is closed, and the next search opens again", () => {
   let opened = 0;
   let closed = 0;

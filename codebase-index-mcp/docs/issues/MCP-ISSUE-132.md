@@ -55,3 +55,4 @@
   be passed, so the bound is unchanged: CI is still max(625 ms, 0.15 × baseline big run), a load-aware bound rather than a
   constant. Next step: have the harness write its max block and bound to a file the CI job uploads (or print it past the
   runner's capture), collect three green runs, then tighten.
+  Update 25 Dec: `run-tests.mjs` now prints that line (marked `[metric]`) under the `ok` line, so later green CI runs show it.

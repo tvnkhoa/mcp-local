@@ -278,9 +278,10 @@ export class VectorSearchWorkerClient {
 
   /**
    * The lane moved to its oldest queued request (the worker is serial and FIFO; `pending` keeps post order). Row 12:
-   * that request is no longer liable to expire once the worker has started it — the worker checked its deadline
-   * BEFORE posting the answer that brought us here, so a deadline still ahead now was ahead then — and a retry of
-   * the same query joins it instead of scanning it again on the other lane.
+   * with its deadline still ahead, that request is taken as started, and a retry of the same query joins it instead of
+   * scanning it again on the other lane. The worker checks the deadline only AFTER posting the answer that brought us
+   * here, so in a small window (this runs just before the deadline, the worker's check just after it) the request still
+   * answers `expired`, and a joiner gets `budget` then, earlier than its own budget: reported, not memoized, a retry works.
    */
   private startNext(w: VectorWorkerLike): void {
     for (const p of this.pending.values()) {

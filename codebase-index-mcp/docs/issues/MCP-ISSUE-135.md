@@ -127,12 +127,15 @@ request carries a deadline; memo copies).
   `skipped: "worker-error"` at once. A retired thread leaves the count on its exit (or when `terminate()` settles).
 - **A started queued request is joinable.** `mayExpire` was fixed at post time, so a retry of a queued query the lane had
   since started scanning did not join it and scanned it again on the other lane. It is cleared when the lane moves to
-  that request, if its deadline is still ahead (the worker checked the deadline before posting the answer that moved
-  the lane, so a deadline still ahead now was ahead when the worker checked).
-- **Warm closes what it opened.** A sqlite-vec load that threw left the new connection open and unreferenced; the
-  connection is closed on that failure (warm and search alike).
+  that request, if its deadline is still ahead. The worker checks the deadline only after posting the answer that moved
+  the lane, so in a small window (the client looks just before the deadline, the worker just after it) the request still
+  answers `expired` and a joiner gets `budget` before its own budget ran out: reported, not memoized, and a retry works.
+- **Warm closes what it opened.** A sqlite-vec load that throws now closes the new connection (warm and search alike).
+  The real load, `initVectorStore`, catches everything and returns false, so only an injected load reaches this path; no
+  leak happened in the served process through it.
 - **Tests.** Unit, red before / green after: retiring bound, join after the lane moved, warm close on a throwing load;
-  plus a retired lane's late answer is ignored and not memoized. `test:freshness-worker`'s settle loop now asserts it
+  plus a retired lane's late answer is ignored and not memoized, and a request still queued or past its deadline is not
+  joined. `test:freshness-worker`'s settle loop now asserts it
   settled instead of ending silently after 240 tries.
 
 - **Workaround used (before the fix):** no `query_graph` on the live server; the question was answered from scratch DBs

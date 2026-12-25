@@ -64,7 +64,8 @@ export function createSearchHandler(deps: {
     if (db && openPath === dbPath) return db;
     closeDb();
     const conn = deps.open(dbPath);
-    // Row 12: a load that throws closes the connection it opened — it was dropped unclosed (a leaked handle per warm).
+    // Row 12: a load that throws closes the connection it opened. The real load (initVectorStore) catches everything and
+    // returns false, so only an injected `loadVec` reaches this today.
     try {
       vecLoaded = deps.loadVec(conn);
     } catch (e) {
