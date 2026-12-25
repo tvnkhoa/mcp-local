@@ -221,16 +221,16 @@ test("P1 amendment: the FIFO head alone is admitted at free ≥ declared + 2048,
   assert.equal(admit(req(1500), [], { freeMb: 100_000, head: true, legacyOccupied: true }).ok, false, "an older holder of the name still blocks");
 });
 
-test("run cap (P4): a large budget admits the 4th small run and refuses the 5th, the FIFO head and a later waiter alike", () => {
+test("run cap (P4): a large budget admits the 7th small run and refuses the 8th, the FIFO head and a later waiter alike", () => {
   const req = (extra = {}) => ({ declaredMb: 100, exclusive: false, exclusiveWhy: null, harness: false, capKey: null, ...extra });
   const holders = (n) => Array.from({ length: n }, () => req());
-  assert.equal(RUN_CAP, 4);
+  assert.equal(RUN_CAP, 7);
   for (const head of [true, false]) {
-    assert.equal(admit(req(), holders(3), { freeMb: 100_000, head }).ok, true, `4th run, head ${String(head)}`);
-    const fifth = admit(req(), holders(4), { freeMb: 100_000, head });
-    assert.deepEqual([fifth.ok, fifth.reason], [false, "4 runs already hold the lock"], `5th run, head ${String(head)}`);
+    assert.equal(admit(req(), holders(6), { freeMb: 100_000, head }).ok, true, `7th run, head ${String(head)}`);
+    const eighth = admit(req(), holders(7), { freeMb: 100_000, head });
+    assert.deepEqual([eighth.ok, eighth.reason], [false, "7 runs already hold the lock"], `8th run, head ${String(head)}`);
   }
-  assert.match(admit(req({ exclusive: true, exclusiveWhy: "x" }), holders(4), { freeMb: 100_000, head: true }).reason, /waits for 4 holders/, "an exclusive run still waits for all");
+  assert.match(admit(req({ exclusive: true, exclusiveWhy: "x" }), holders(7), { freeMb: 100_000, head: true }).reason, /waits for 7 holders/, "an exclusive run still waits for all");
 });
 
 // ---- the lock (scratch) ----
@@ -346,22 +346,22 @@ test("at most two harness suites at once, whatever the budget", async () => {
   for (const l of [one, two, other]) l.release();
 });
 
-test("at most 4 runs at once, whatever the budget: the 5th waits, a nested run takes no slot, and a release admits the 5th", async () => {
+test("at most 7 runs at once, whatever the budget: the 8th waits, a nested run takes no slot, and a release admits the 8th", async () => {
   const lockPath = tempLock();
   const held = [];
-  for (const cmd of ["a", "b", "c", "d"]) held.push(await take(lockPath, 100_000, { ramMb: 100, cmd, timeoutMs: 5_000 }));
-  const nested = await take(lockPath, 100_000, { ramMb: 100, cmd: "nested", timeoutMs: 5_000, env: { ...envFor(lockPath, 100_000), MCP_HEAVY_LOCK_TOKEN: held[3].token } });
+  for (const cmd of ["a", "b", "c", "d", "e", "f", "g"]) held.push(await take(lockPath, 100_000, { ramMb: 100, cmd, timeoutMs: 5_000 }));
+  const nested = await take(lockPath, 100_000, { ramMb: 100, cmd: "nested", timeoutMs: 5_000, env: { ...envFor(lockPath, 100_000), MCP_HEAVY_LOCK_TOKEN: held[6].token } });
   assert.match(nested.reason, /^held by parent/, "a run inside its parent's hold is not counted");
   const lines = [];
   let admitted = false;
-  const fifth = take(lockPath, 100_000, { ramMb: 100, cmd: "e", timeoutMs: 20_000, log: (l) => lines.push(l) }).then((l) => ((admitted = true), l));
-  await until(() => admitted || tickets(lockPath).some((t) => t.cmd === "e" && /4 runs already hold the lock/.test(t.waiting ?? "")));
-  assert.equal(admitted, false, "the 5th waits");
-  assert.match(lines.join("\n"), /4 runs already hold the lock/);
+  const eighth = take(lockPath, 100_000, { ramMb: 100, cmd: "h", timeoutMs: 20_000, log: (l) => lines.push(l) }).then((l) => ((admitted = true), l));
+  await until(() => admitted || tickets(lockPath).some((t) => t.cmd === "h" && /7 runs already hold the lock/.test(t.waiting ?? "")));
+  assert.equal(admitted, false, "the 8th waits");
+  assert.match(lines.join("\n"), /7 runs already hold the lock/);
   held.shift().release();
-  const e = await fifth;
-  assert.equal(e.acquired, true, "admitted once one of the 4 releases");
-  for (const l of [...held, e]) l.release();
+  const h = await eighth;
+  assert.equal(h.acquired, true, "admitted once one of the 7 releases");
+  for (const l of [...held, h]) l.release();
 });
 
 test("wec.be: one build/test at a time (per-repo cap 1) whatever the budget; other dotnet runs are not capped by it", async () => {

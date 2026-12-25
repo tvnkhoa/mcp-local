@@ -194,7 +194,7 @@ all) needs only free RAM ≥ its declared MB + 2048, below the reserve too (owne
 class's p95 × 1.5 after 3 measured runs (floor 512; 2000 for a dotnet class — `wecbe-build:` / `wecbe-test:`
 or `dotnet` in class or command), else 8000 dotnet / 1500 other. Exclusive (waits for all, blocks all):
 `--cost large`, a `.sln` build, a Release publish, a Docker build, `verify:all`, a codebase-index run of
-wec.be. At most 4 runs hold it at once (runs, not workers: the lock cannot see how many workers a run
+wec.be. At most 7 runs hold it at once (runs, not workers: the lock cannot see how many workers a run
 starts, so each caller still limits its own, for example pytest `-n`, vitest `--maxWorkers`), at most
 2 harness suites (run-tests, run-servers test, verify-*) and one wec.be .NET run (class
 `wecbe-build:` / `wecbe-test:`, or `dotnet` in class or command from a wec.be cwd) at a time, whatever the

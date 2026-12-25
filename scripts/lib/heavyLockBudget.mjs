@@ -22,7 +22,7 @@
  *            it the rule is as before. A class that never grew the VM keeps exactly its old value.
  * P3 exclusive (waits for all, blocks all): `--cost large`, a .sln build, a Release publish, a Docker
  *            build, verify:all, a codebase-index run of wec.be.
- * P4 at most RUN_CAP (4) runs at once (owner, 25 Dec: the lower reserve must not pile runs onto a full CPU);
+ * P4 at most RUN_CAP (7) runs at once (owner, 25 Dec: the lower reserve must not pile runs onto a full CPU);
  *            at most 2 harness suites (mcp-local run-tests / run-servers test / verify-*); per-repo cap 1
  *            for `wecbe-build:` / `wecbe-test:`, and for a dotnet run whose repo is wec.be (review M3),
  *            whatever the budget.
@@ -40,8 +40,9 @@ export const BYPASS_MS = 10 * 60_000;
 /**
  * Runs holding the lock at once, whatever the budget (P4). It counts runs, not workers: the lock cannot see how
  * many workers a run starts, so each caller still limits its own (pytest `-n`, vitest `--maxWorkers`).
+ * 7 = (16 logical CPUs − 2) / 2 workers a run: a cap of 4 held runs back with the CPU at about 74 % (owner, 25 Dec).
  */
-export const RUN_CAP = 4;
+export const RUN_CAP = 7;
 export const HARNESS_CAP = 2;
 export const P95_FACTOR = 1.5;
 export const MIN_MEASURED_RUNS = 3;
