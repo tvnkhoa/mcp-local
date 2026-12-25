@@ -11,6 +11,7 @@
  *   node scripts/heavy-lock.mjs [--no-lock] [--class <name>] [--cost small|large] [--ram-mb <N>] [--container-mb <N>] -- <command> [args...]
  *   node scripts/heavy-lock.mjs status [--json]
  *   node scripts/heavy-lock.mjs deploy [--deploy-root <dir>] [--allow-dirty] [--json]
+ *   node scripts/heavy-lock.mjs --help | -h
  *
  * `deploy` (H-5) writes the self-contained copy other repos run: `~/.claude/mcp/deploy/heavy-lock/heavy-lock.mjs`
  * (see `deployHeavyLock`). A leader runs it; tests pass a scratch `--deploy-root`.
@@ -136,6 +137,26 @@ function deployHeavyLock(deployRoot, { allowDirty = false } = {}) {
 }
 
 const argv = process.argv.slice(2);
+const USAGE =
+  "usage: node scripts/heavy-lock.mjs [--no-lock] [--class <name>] [--cost small|large] [--ram-mb <N>] [--container-mb <N>] -- <command> [args...]\n" +
+  "       node scripts/heavy-lock.mjs status [--json]\n" +
+  "       node scripts/heavy-lock.mjs history [--class <name>] [--repo <repo>] [--json]\n" +
+  "       node scripts/heavy-lock.mjs deploy [--deploy-root <dir>] [--allow-dirty] [--json]\n" +
+  "       node scripts/heavy-lock.mjs --help | -h";
+
+// Help and a missing `--` are answered first: nothing below may deploy, queue or take the lock for them.
+const isHelp = (arg) => arg === "--help" || arg === "-h";
+const sep = argv.indexOf("--");
+// Where a help flag is this script's own: anywhere in a subcommand, else first or before `--`.
+const helpArgs = ["status", "history", "deploy"].includes(argv[0]) ? argv : argv.slice(0, sep === -1 ? 1 : sep);
+if (helpArgs.some(isHelp)) {
+  console.log(USAGE);
+  process.exit(0);
+}
+if (sep === -1 && argv[0]?.startsWith("-")) {
+  console.error(`the command must follow \`--\` when options come first\n${USAGE}`);
+  process.exit(2);
+}
 if (argv[0] === "deploy") {
   const at = argv.indexOf("--deploy-root");
   const value = at === -1 ? null : argv[at + 1];
@@ -163,12 +184,6 @@ if (argv[0] === "status") {
   console.log(argv.includes("--json") ? JSON.stringify(status, null, 2) : formatHeavyLockStatus(status));
   process.exit(0);
 }
-const USAGE =
-  "usage: node scripts/heavy-lock.mjs [--no-lock] [--class <name>] [--cost small|large] [--ram-mb <N>] [--container-mb <N>] -- <command> [args...]\n" +
-  "       node scripts/heavy-lock.mjs status [--json]\n" +
-  "       node scripts/heavy-lock.mjs history [--class <name>] [--repo <repo>] [--json]\n" +
-  "       node scripts/heavy-lock.mjs deploy [--deploy-root <dir>] [--allow-dirty] [--json]";
-
 /** `--name value` from `list`: `undefined` when absent; exits 2 when the value is missing. */
 function option(list, name) {
   const at = list.indexOf(name);
@@ -188,7 +203,6 @@ if (argv[0] === "history") {
   process.exit(0);
 }
 
-const sep = argv.indexOf("--");
 const own = sep === -1 ? [] : argv.slice(0, sep);
 const command = sep === -1 ? argv : argv.slice(sep + 1);
 
