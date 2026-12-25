@@ -318,7 +318,8 @@ try {
   const bigReads = reads.filter((r) => r.repo === "big");
   const padding = bigReads.map((r) => (r.body?.paddingSkipped ? `skipped:${r.body.paddingSkipped}` : Array.isArray(r.body?.nearby) ? `nearby:${r.body.nearby.length}` : `names:${r.body?.count ?? "?"}`));
   console.log(`  info  big reads (baseline big run ${baselineBigMs} ms): ${padding.join(" ")}`);
-  console.log(`  info  server A main-thread ticks late > 100 ms: ${blocks.length}, max ${maxLag} ms; bound ${MAX_BLOCK_MS} ms${process.env.LOCK_MAX_BLOCK_MS ? " (LOCK_MAX_BLOCK_MS)" : process.env.CI ? ` = max(${MIN_BLOCK_MS * CI_FACTOR}, ${BLOCK_PER_RUN} × baseline big run ${baselineBigMs} ms)` : " (local, fixed)"}${SERVER_ENTRY !== "dist/index.js" ? `; NEGATIVE CONTROL server entry ${SERVER_ENTRY}` : ""}${INJECT_BLOCK_MS > 0 ? `; NEGATIVE CONTROL injected ${INJECT_BLOCK_MS} ms` : ""}`);
+  // `[metric]`: run-tests.mjs prints this line on a green run too, so CI logs show the longest block.
+  console.log(`  info  [metric] server A main-thread ticks late > 100 ms: ${blocks.length}, max ${maxLag} ms; bound ${MAX_BLOCK_MS} ms${process.env.LOCK_MAX_BLOCK_MS ? " (LOCK_MAX_BLOCK_MS)" : process.env.CI ? ` = max(${MIN_BLOCK_MS * CI_FACTOR}, ${BLOCK_PER_RUN} × baseline big run ${baselineBigMs} ms)` : " (local, fixed)"}${SERVER_ENTRY !== "dist/index.js" ? `; NEGATIVE CONTROL server entry ${SERVER_ENTRY}` : ""}${INJECT_BLOCK_MS > 0 ? `; NEGATIVE CONTROL injected ${INJECT_BLOCK_MS} ms` : ""}`);
   assert(inWindow.length > blocks.length, "(b) the lag sampler reported from inside the window");
   // MCP-ISSUE-134: label each block with the read in flight when it ended (a tick fires late at the block's end).
   const inFlight = (l) => reads.find((r) => r.startedAt <= l.at && l.at <= r.endedAt + 50);

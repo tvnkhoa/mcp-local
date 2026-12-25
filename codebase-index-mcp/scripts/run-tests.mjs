@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url";
 
 import { createChildTracker } from "../../scripts/lib/childTree.mjs";
 import { holdHeavyLockOrExit } from "../../scripts/lib/heavyLock.mjs";
-import { failureExcerpt } from "./lib/failureExcerpt.mjs";
+import { failureExcerpt, metricLines } from "./lib/failureExcerpt.mjs";
 import { changedFiles, EXCLUDED, selectForChanges, suiteScripts } from "./lib/testSelect.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -162,6 +162,8 @@ for (const [index, name] of selected.entries()) {
 
   if (result.status === 0) {
     console.log(`ok   ${label} (${elapsed})`);
+    // Measured values a harness marked `[metric]`: visible in CI on a green run too, not only in a failure excerpt.
+    for (const line of metricLines(`${result.stdout ?? ""}${result.stderr ?? ""}`)) console.log(`       ${line}`);
     continue;
   }
 

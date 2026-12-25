@@ -67,3 +67,23 @@ export function failureExcerpt(output, { tail = 25, maxFailures = 10, maxBlockLi
   out.push(...lines.slice(-tail));
   return out;
 }
+
+/**
+ * The mark a harness puts on a measured value worth reading on a GREEN run too: `  info  [metric] <text>`. It stays an
+ * `info` line, so a red run shows it exactly as any other one.
+ */
+const METRIC = /^\s{1,4}info\s+\[metric\]\s/;
+
+/**
+ * What `run-tests.mjs` prints under a green script's `ok` line: its marked metric lines, capped in count and length.
+ *
+ * @param {string} output a passed script's stdout + stderr
+ * @param {{ maxLines?: number, maxLineChars?: number }} [options]
+ * @returns {string[]} the lines to print, trimmed; empty when the script marked none
+ */
+export function metricLines(output, { maxLines = 5, maxLineChars = 300 } = {}) {
+  const marked = output.split(/\r?\n/).filter((line) => METRIC.test(line)).map((line) => line.trim());
+  const out = marked.slice(0, maxLines).map((line) => (line.length > maxLineChars ? `${line.slice(0, maxLineChars)} … (line truncated)` : line));
+  if (marked.length > maxLines) out.push(`… ${String(marked.length - maxLines)} more metric line(s) not shown`);
+  return out;
+}

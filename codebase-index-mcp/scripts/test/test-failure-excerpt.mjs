@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 
-import { failureExcerpt } from "../lib/failureExcerpt.mjs";
+import { failureExcerpt, metricLines } from "../lib/failureExcerpt.mjs";
 
 const filler = Array.from({ length: 60 }, (_, i) => `ok ${String(i + 1)} - passing ${String(i + 1)}`);
 const failing = [
@@ -52,7 +52,7 @@ assert.ok(cut.includes("  … (block truncated)"));
 const harnessOut = [
   "  PASS  baseline index_repository lk-small-1",
   "  info  window 31234 ms; reads 24: small:120/fresh big:2410",
-  "  info  server A main-thread ticks late > 100 ms: 3, max 1450 ms",
+  "  info  [metric] server A main-thread ticks late > 100 ms: 3, max 1450 ms",
   "",
   "Results: 9 passed, 1 failed",
   "  FAIL  (b) no server-thread block > 1000 ms — [{\"blockedMs\":1450}]",
@@ -67,7 +67,7 @@ const hx = failureExcerpt(harnessOut);
 assert.deepEqual(hx.slice(0, 5), [
   "harness FAIL/info line(s):",
   "  info  window 31234 ms; reads 24: small:120/fresh big:2410",
-  "  info  server A main-thread ticks late > 100 ms: 3, max 1450 ms",
+  "  info  [metric] server A main-thread ticks late > 100 ms: 3, max 1450 ms",
   "  FAIL  (b) no server-thread block > 1000 ms — [{\"blockedMs\":1450}]",
   "  ✗ FAIL: another harness's style",
 ]);
@@ -83,5 +83,18 @@ assert.ok(capH[1].endsWith(" … (line truncated)") && capH[1].length < 2100);
 // No failure markers: just the tail, as before. No output at all: said so.
 assert.deepEqual(failureExcerpt("a\nb\nc", { tail: 2 }), ["b", "c"]);
 assert.deepEqual(failureExcerpt(""), ["(no output)"]);
+
+// A green harness: only the lines marked `[metric]` are printed under its `ok` line; plain info, PASS and a mention of
+// the mark elsewhere are not.
+const metric = "info  [metric] server A main-thread ticks late > 100 ms: 3, max 1450 ms";
+assert.deepEqual(metricLines(harnessOut), [metric]);
+assert.deepEqual(metricLines(harnessOut.replaceAll("\n", "\r\n")), [metric], "CRLF output");
+assert.deepEqual(metricLines("  info  window 3 ms\n  PASS  [metric] x\nok 1 - info  [metric] x\n  info  a [metric] b"), []);
+assert.deepEqual(metricLines(""), []);
+// Capped in count (the rest is counted) and in length.
+const capM = metricLines(Array.from({ length: 7 }, (_, i) => `  info  [metric] ${String(i)} ${"v".repeat(1000)}`).join("\n"));
+assert.equal(capM.length, 6);
+assert.equal(capM[5], "… 2 more metric line(s) not shown");
+assert.ok(capM[0].endsWith(" … (line truncated)") && capM[0].length < 330);
 
 console.log("test-failure-excerpt: all checks passed");
