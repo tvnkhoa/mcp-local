@@ -105,7 +105,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { admit, BYPASS_MS, budgetOf, buildRequest, defaultClass, readCurrentMb, readFreeMb, readHistoryRows, RESERVE_MB } from "./heavyLockBudget.mjs";
+import { admit, BYPASS_MS, budgetOf, buildRequest, defaultClass, readCurrentMb, readFreeMb, readHistoryRows, readSilentMinutes, RESERVE_MB } from "./heavyLockBudget.mjs";
 
 /** EX_TEMPFAIL: the check did not run, try again later — not a test failure. */
 export const LOCK_TIMEOUT_EXIT = 75;
@@ -1378,6 +1378,7 @@ export async function heavyLockStatus({
       harness: h.harness === true,
       capKey: h.capKey ?? null,
       wsMb: h.wsMb,
+      silentMinutes: readSilentMinutes(h.sampleFile),
       nameGuard: written?.token === h.token,
       ...(await whose(h))
     });
@@ -1441,6 +1442,7 @@ export function formatHeavyLockStatus(status) {
     if (h.nameGuard) tags.push("holds the lock name");
     lines.push(`  ${String(h.class)} · ${tags.join(" · ")}
     ${who(h)}`);
+    if (h.silentMinutes !== null) lines.push(`    SILENT ${String(h.silentMinutes)} min (almost no CPU used): may be stuck, ask its leader`);
   }
   // The lock file: the name's holder (an exclusive run, a shared run guarding the name, or an older version).
   lines.push(status.holder === null ? "holder: none" : `holder: ${who(status.holder)}`);

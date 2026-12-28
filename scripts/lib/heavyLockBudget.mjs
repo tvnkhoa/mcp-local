@@ -239,6 +239,24 @@ export function readCurrentMb(file) {
   }
 }
 
+/** A holder whose tree used almost no CPU for this long is marked SILENT by status. */
+export const SILENT_MINUTES = 10;
+
+/**
+ * Whole minutes the run's tree had used almost no CPU at its latest sample, `null` below SILENT_MINUTES or
+ * when not measured. Counted to the latest sample, not to now, so a dead sampler never marks a run.
+ */
+export function readSilentMinutes(file) {
+  if (typeof file !== "string" || file === "") return null;
+  try {
+    const { currentAt, busy } = JSON.parse(fs.readFileSync(file, "utf8"));
+    const minutes = Math.floor((Date.parse(currentAt) - Date.parse(busy?.at)) / 60_000);
+    return minutes >= SILENT_MINUTES ? minutes : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Free physical RAM in MB. `MCP_HEAVY_LOCK_TEST_FREE_MB` replaces the reading — tests only. */
 export function readFreeMb(env = process.env) {
   const forced = Number(env.MCP_HEAVY_LOCK_TEST_FREE_MB);

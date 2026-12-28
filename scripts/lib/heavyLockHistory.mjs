@@ -198,22 +198,25 @@ public static class HeavyLockSampler {
   static int root, exclude;
   static long runStartFt;
   static readonly Dictionary<int, long> seen = new Dictionary<int, long>();
+  // CPU (100 ns) of each member at its last sample, and the tree's total: per-process growth, so an exit never lowers it.
+  static readonly Dictionary<int, long> cpuSeen = new Dictionary<int, long>();
+  static long cpuTotal;
   public static void Init(int rootPid, int excludePid, long runStartMs) {
     root = rootPid; exclude = excludePid;
     runStartFt = (runStartMs - 3000 + 11644473600000L) * 10000L;
   }
-  static bool Read(int pid, out long created, out long ws) {
-    created = 0; ws = 0;
+  static bool Read(int pid, out long created, out long ws, out long cpu) {
+    created = 0; ws = 0; cpu = 0;
     IntPtr h = OpenProcess(0x1000, false, (uint)pid);
     if (h == IntPtr.Zero) return false;
     long c, e, k, u;
-    if (GetProcessTimes(h, out c, out e, out k, out u)) created = c;
+    if (GetProcessTimes(h, out c, out e, out k, out u)) { created = c; cpu = k + u; }
     PMC m = new PMC(); m.cb = (uint)Marshal.SizeOf(typeof(PMC));
     if (K32GetProcessMemoryInfo(h, out m, m.cb)) ws = (long)m.WorkingSetSize.ToUInt64();
     CloseHandle(h);
     return true;
   }
-  public delegate bool Reader(int pid, out long created, out long ws);
+  public delegate bool Reader(int pid, out long created, out long ws, out long cpu);
   public static string Sample() {
     var parent = new Dictionary<int, int>();
     var name = new Dictionary<int, string>();
@@ -306,8 +309,8 @@ public static class HeavyLockSampler {
       parent[pid] = int.Parse(f[1]); name[pid] = f[4];
       info[pid] = new[] { long.Parse(f[2]), long.Parse(f[3]) };
     }
-    return Run(parent, name, delegate(int pid, out long created, out long ws) {
-      long[] v; created = 0; ws = 0;
+    return Run(parent, name, delegate(int pid, out long created, out long ws, out long cpu) {
+      long[] v; created = 0; ws = 0; cpu = 0;
       if (!info.TryGetValue(pid, out v)) return false;
       created = v[0]; ws = v[1]; return true;
     }, vm);
@@ -318,25 +321,28 @@ public static class HeavyLockSampler {
     // may have been reused by a stranger after the parent exited).
     foreach (var pid in new List<int>(seen.Keys)) {
       if (!parent.ContainsKey(pid)) continue;
-      long c, w;
-      if (read(pid, out c, out w) && c != 0 && seen[pid] != 0 && c != seen[pid]) seen.Remove(pid);
+      long c, w, u;
+      if (read(pid, out c, out w, out u) && c != 0 && seen[pid] != 0 && c != seen[pid]) { seen.Remove(pid); cpuSeen.Remove(pid); }
     }
     var memo = new Dictionary<int, int>();
     var sb = new StringBuilder();
     long sum = 0; int count = 0;
     foreach (var pid in parent.Keys) {
       if (Member(pid, parent, memo, 0) != 1) continue;
-      long created, ws;
-      if (!read(pid, out created, out ws)) continue;
+      long created, ws, cpu;
+      if (!read(pid, out created, out ws, out cpu)) continue;
       long known;
       if (!seen.TryGetValue(pid, out known)) {
         if (created != 0 && created < runStartFt) continue; // existed before the run: not its child
         seen[pid] = created;
       }
       sum += ws; count++;
+      long before;
+      cpuSeen.TryGetValue(pid, out before);
+      if (cpu > before) { cpuTotal += cpu - before; cpuSeen[pid] = cpu; }
       sb.Append("M ").Append(pid).Append(' ').Append(ws).Append(' ').Append(name[pid]).Append('\n');
     }
-    return "S " + count + " " + sum + "\n" + "V " + vm + "\n" + sb.ToString();
+    return "S " + count + " " + sum + "\n" + "V " + vm + "\n" + "U " + cpuTotal / 10000 + "\n" + sb.ToString();
   }
   // 1 in the run's tree, 0 not, -1 the sampler's own subtree.
   static int Member(int pid, Dictionary<int, int> parent, Dictionary<int, int> memo, int depth) {
@@ -572,11 +578,16 @@ export function emptySummary(intervalMs) {
     soloPeak: null,
     currentMb: null,
     currentAt: null,
+    busy: null,
     sampling: { intervalMs: Number(intervalMs), samples: 0, sampleMsAvg: null, sampleMsMax: null, firstSampleAfterMs: null }
   };
 }
 
 const MB = 1048576;
+
+/** CPU the tree must use to count as working: less than this over SILENT_MINUTES (heavyLockBudget.mjs), 1 % of
+ * a core, looks stuck. An idle tree uses ~1 s in that time (the lock name's keeper polls; measured 28 Dec). */
+export const BUSY_CPU_MS = 6_000;
 
 const topOf = (lines) =>
   lines
@@ -587,14 +598,15 @@ const topOf = (lines) =>
     .slice(0, 3);
 
 /**
- * Fold one helper sample (its "S count bytes", "V bytes" and "M pid ws name" lines) into `summary`.
+ * Fold one helper sample (its "S count bytes", "V bytes", "U cpuMs" and "M pid ws name" lines) into `summary`.
  * Tree = the run's process tree: `peakMb` / `peakAt` / `peakTop` (= `treePeakMb`) while the run lasts.
  * Container = the growth of the WSL2 VM's working set (vmmemWSL) since the run's first readable sample:
  * Docker / Testcontainers memory lives there, outside the tree. A VM that was not running then counts
  * from 0; shrinkage counts as 0. `containerMb` is the largest growth; `soloPeak` the largest tree +
  * growth in one sample, which `settlePeak` makes the run's peak only if no other holder was seen
  * (`others`, holders besides this run at this sample, sets `containerShared`). `currentMb` stays the tree
- * alone: H-6b admission adds it back to free RAM, and the growth is not provably this run's. Returns
+ * alone: H-6b admission adds it back to free RAM, and the growth is not provably this run's. `busy`
+ * = the tree's CPU total and time when it last had used another BUSY_CPU_MS (status reads it). Returns
  * false when the block holds no sample.
  */
 export function foldSample(summary, lines, at = new Date(), { others = 0 } = {}) {
@@ -619,6 +631,8 @@ export function foldSample(summary, lines, at = new Date(), { others = 0 } = {})
   // The latest sample: what the run's tree holds now (H-6b admission adds it back to free RAM).
   summary.currentMb = tree;
   summary.currentAt = iso;
+  const cpuLine = lines.map((l) => /^U (\d+)$/.exec(l)).find(Boolean);
+  if (cpuLine && (summary.busy === null || Number(cpuLine[1]) - summary.busy.cpuMs >= BUSY_CPU_MS)) summary.busy = { at: iso, cpuMs: Number(cpuLine[1]) };
   if (summary.peakMb === null || tree > summary.peakMb) {
     summary.peakMb = tree;
     summary.treePeakMb = tree;
@@ -638,7 +652,7 @@ export function foldSample(summary, lines, at = new Date(), { others = 0 } = {})
  * tree's top three, so a peak that is mostly VM growth says so. `peakFrom` names which peak it is.
  */
 export function settlePeak(summary) {
-  const { soloPeak, ...rest } = summary;
+  const { soloPeak, busy: _busy, ...rest } = summary;
   if (soloPeak === null || soloPeak === undefined || rest.containerShared === true || !(soloPeak.mb > (rest.peakMb ?? -1))) return rest;
   const vmEntry = { pid: null, name: "vmmemWSL growth", mb: soloPeak.growthMb };
   return { ...rest, peakMb: soloPeak.mb, peakAt: soloPeak.at, peakTop: [...soloPeak.top, vmEntry].sort((x, y) => y.mb - x.mb), peakFrom: "tree+container" };

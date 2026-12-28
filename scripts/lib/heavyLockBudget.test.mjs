@@ -235,6 +235,26 @@ test("run cap (P4): a large budget admits the 7th small run and refuses the 8th,
 
 // ---- the lock (scratch) ----
 
+test("status marks a holder whose tree used almost no CPU for SILENT_MINUTES up to its latest sample, and only that one", async () => {
+  const lockPath = tempLock();
+  const sampleFile = path.join(path.dirname(lockPath), "sample.json");
+  const run = await take(lockPath, 3000, { sampleFile });
+  const statusAfter = async (sample) => {
+    fs.writeFileSync(sampleFile, JSON.stringify(sample));
+    return heavyLockStatus({ env: envFor(lockPath, 3000), readTable: async () => null });
+  };
+  const busy = { at: "2026-12-28T10:00:00.000Z", cpuMs: 9000 };
+  const silent = await statusAfter({ currentMb: 100, currentAt: "2026-12-28T10:14:30.000Z", busy });
+  assert.equal(silent.holders[0].silentMinutes, 14);
+  assert.match(formatHeavyLockStatus(silent), /SILENT 14 min \(almost no CPU used\): may be stuck, ask its leader/);
+  for (const sample of [{ currentMb: 100, currentAt: "2026-12-28T10:09:59.000Z", busy }, { currentMb: 100, currentAt: "2026-12-28T10:14:30.000Z" }]) {
+    const status = await statusAfter(sample);
+    assert.equal(status.holders[0].silentMinutes, null);
+    assert.doesNotMatch(formatHeavyLockStatus(status), /SILENT/);
+  }
+  run.release();
+});
+
 test("two small holders are admitted together within the budget; a third that does not fit waits; status shows Σ / BUDGET", async () => {
   const lockPath = tempLock();
   const a = await take(lockPath, 3000, { ramMb: 1500, cmd: "a" });
