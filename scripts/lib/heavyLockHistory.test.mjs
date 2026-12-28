@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +8,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { acquireHeavyLock, isPidAlive } from "./heavyLock.mjs";
-import { cleanStaleSamples, defaultClass, emptySummary, foldSample, formatHistory, historyPath, otherHolders, readHistory, recordRun, sampleTables, samplingOff, settlePeak, snapshotCheck, summarizeHistory } from "./heavyLockHistory.mjs";
+import { BUSY_CPU_MS, cleanStaleSamples, defaultClass, emptySummary, foldSample, formatHistory, historyPath, newSampleFile, otherHolders, readHistory, recordRun, sampleTables, samplingOff, settlePeak, snapshotCheck, startSampler, summarizeHistory } from "./heavyLockHistory.mjs";
 
 /** A scratch dir under the temp dir, removed after this file's tests (pass or fail). */
 const scratchDirs = [];
@@ -322,6 +322,43 @@ test("foldSample: no VM at run start counts from 0; an unreadable VM counts 0 an
   foldSample(flat, block(300, 900, [[5, 300, "node.exe"]]));
   assert.deepEqual([settlePeak(flat).peakMb, settlePeak(flat).peakFrom, settlePeak(flat).peakTop.length], [300, "tree", 1]);
   assert.equal(settlePeak(emptySummary(1000)).peakMb, null, "no sample: null, as before");
+});
+
+test("foldSample: busy moves only when the tree used another BUSY_CPU_MS, and is not recorded", () => {
+  const s = emptySummary(1000);
+  const at = (minute, cpuMs) => foldSample(s, [...block(100, 0), `U ${String(cpuMs)}`], new Date(Date.UTC(2026, 11, 28, 10, minute)));
+  at(0, 500);
+  at(5, 500 + BUSY_CPU_MS);
+  at(19, 500 + BUSY_CPU_MS * 2 - 1);
+  assert.deepEqual(s.busy, { at: "2026-12-28T10:05:00.000Z", cpuMs: 500 + BUSY_CPU_MS });
+  assert.equal("busy" in settlePeak(s), false);
+});
+
+test("sampler: a child's CPU use moves busy; the total survives the child's exit", { skip: noSampler }, async () => {
+  const out = newSampleFile();
+  const sampler = startSampler({ out, env: { ...process.env, MCP_HEAVY_LOCK_SAMPLE: "on", MCP_HEAVY_LOCK_SAMPLE_MS: "250" } });
+  const burners = [1, 2, 3].map(() => spawn(process.execPath, ["-e", "for (;;);"], { stdio: "ignore", windowsHide: true }));
+  const busy = () => {
+    try {
+      return JSON.parse(fs.readFileSync(out, "utf8")).busy;
+    } catch {
+      return null;
+    }
+  };
+  const until = async (cpuMs) => {
+    const end = Date.now() + 60_000;
+    while (!((busy()?.cpuMs ?? 0) >= cpuMs) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(busy()?.cpuMs >= cpuMs, `busy ${JSON.stringify(busy())}, wanted ${String(cpuMs)} ms`);
+  };
+  try {
+    await until(BUSY_CPU_MS);
+    const seen = busy().cpuMs;
+    burners.pop().kill();
+    await until(seen + BUSY_CPU_MS);
+  } finally {
+    for (const b of burners) b.kill();
+    sampler.stop();
+  }
 });
 
 test("otherHolders: live slots of other pids count; this run's own slot, a dead pid's slot and a torn file do not", () => {

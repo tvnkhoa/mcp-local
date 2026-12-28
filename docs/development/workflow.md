@@ -214,7 +214,8 @@ ends once every wrapper runs the new deploy. A caller that does not fit prints w
 (`MCP_HEAVY_LOCK_TIMEOUT_MS`), then exits 75; a holder whose pid is gone or that is older than 3 h is
 broken. Nested entry points inherit the hold through `MCP_HEAVY_LOCK_TOKEN`. `CI=true` or `--no-lock`
 skips it, so CI is never held. `node scripts/heavy-lock.mjs status [--json]` shows Σ declared / BUDGET, every holder
-with its declared and measured MB, and every
+with its declared and measured MB (and `SILENT N min` when its process tree used almost no CPU for 10 min
+or more: maybe stuck, or waiting on a container or the network; a hang that burns CPU is not marked), and every
 waiter (pid, command, cwd, since when, alive) with its recorded ancestors up to the Claude session
 process, marks one with a recorded ancestor gone `launcher gone (session alive)` — a shell stopped
 while its child lived on, as in both 4 Nov incidents — and one whose whole recorded chain up to the
