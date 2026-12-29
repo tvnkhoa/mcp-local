@@ -95,6 +95,17 @@ async function main() {
   }
   console.log("SCAN_ALL_OK:", { defaultJsonHits, scanAllJsonHits });
 
+  // 2b. MCP-ISSUE-141: without a prefix scanAll reads git's own list and the answer says what that leaves out; a named folder has no such line.
+  const LEFT_OUT = /git-ignored files and nested repositories were not searched/;
+  const scanAllNamed = readJsonTextContent(
+    await client.callTool({ name: "search_regex", arguments: { repoId, pattern: jsonPattern, limit: 200, scanAll: true, filePathPrefix: "tsconfig" } })
+  ).json;
+  if (!LEFT_OUT.test(JSON.stringify(scanAllScan?.coverage))) throw new Error("MCP-ISSUE-141: scanAll without a prefix must say git-ignored files were not searched");
+  if (!(scanAllNamed?.count >= 1) || LEFT_OUT.test(JSON.stringify(scanAllNamed.coverage))) {
+    throw new Error(`MCP-ISSUE-141: scanAll with a prefix should find tsconfig.json and carry no left-out line: ${JSON.stringify(scanAllNamed?.coverage)}`);
+  }
+  console.log("SCAN_ALL_SCOPE_OK");
+
   // 3. Invalid regex → clean InvalidParams error, not a crash.
   let invalidErrored = false;
   try {

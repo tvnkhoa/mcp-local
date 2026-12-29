@@ -338,6 +338,8 @@ Gate: 4/4 servers build + typecheck, 36/36 harnesses (63 assertions in the 049 h
 - [MCP-ISSUE-138 — vectorSearchWorkerClient.test.ts hung test:unit silently when a timing assertion failed under load](issues/MCP-ISSUE-138.md)
 - [MCP-ISSUE-139 — postgres/sqlserver/observe/bitbucket-mcp answered initialize after 7.5–45 s: one scanned file open per module](issues/MCP-ISSUE-139.md)
 - [MCP-ISSUE-140 — two intermittent CI timing reds: a padded search ~2 s after a run lands, and a 4.3 s server-thread block](issues/MCP-ISSUE-140.md)
+- [MCP-ISSUE-141 — search_regex with scanAll listed the whole repo on the server thread and froze every session for minutes](issues/MCP-ISSUE-141.md)
+- [MCP-ISSUE-142 — search_regex with scanAll and language always searches 0 files](issues/MCP-ISSUE-142.md)
 - [Confirmed fixed — 2026-08-05 re-verification of the 042–051 wave](issues/confirmed-fixed-2026-08-05-re-verification-of-the-042-051-wave.md)
 - [MCP-ISSUE-101 follow-ups (row 5: F2–F4)](issues/mcp-issue-101-follow-ups-row-5-f2-f4.md)
 
