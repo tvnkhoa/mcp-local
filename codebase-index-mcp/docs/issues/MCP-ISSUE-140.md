@@ -1,7 +1,7 @@
 ## MCP-ISSUE-140 — two intermittent CI timing reds: a padded search ~2 s after a run lands, and a 4.3 s server-thread block
 
-- **Status:** OPEN 2026-12-29 (row 1, branch `wt/ci-timing`). Both causes are LIKELY, not proven. This change only adds
-  measurement; no assertion, bound or product code changed. The next CI runs should show which cause holds.
+- **Status:** OPEN 2026-12-29 (row 1, branch `wt/ci-timing`). Neither cause is proven. This change only adds measurement;
+  no assertion, bound or product code changed. The next CI runs should show what the slow samples waited for.
 - **Scenario:** CI 52277904565 on ec87cec, attempt 1 (28 Dec), a slow runner (suite 902.8 s; attempt 2 on the same SHA was
   green in 787.9 s). The commit changed only `scripts/lib/heavyLock*` and one doc.
   - `test:freshness-worker` (a): 15 `small` searches took 50-77 ms, the last **2049 ms** (bound 1000).
@@ -10,46 +10,71 @@
     and 1297 ms. Attempt 2, green, still had a 1148 ms block.
 - **Tool/query attempted (MCP):** `search_symbols{strategy:"name"}` while a run rewrites another repo of the same DB.
 - **Expected vs actual:** a search of a repo that did not change answers in < 1 s, and no call holds the server thread.
-- **Impact:** intermittent red CI. If the likely causes hold, the served server has the same stalls on a slow disk.
+- **Impact:** intermittent red CI. Whether the served server has the same stalls is not known.
 
-### (a) d1, likely: slow disk reads right after a run lands (OPEN)
+### (a) d1: a padded search waits out its budget when a run lands (OPEN, likely a slow disk, not proven)
 
-- 2049 and 2082 ms sit just above `DEFAULT_PADDING_WAIT_MS` (2000). Both were the last search of the window, posted about
-  when the run landed and cleared the KNN memo. The window ended ~2 s later, so the last `big` poll probably waited as long.
-  With two lanes and one `big` scan at a time, queueing behind that scan (MCP-ISSUE-136) does not explain both.
-- The refresh worker posts its result and only then runs the PASSIVE checkpoint (`refreshWorker.ts`, after
-  `port.postMessage({ type: "result" … })`). In a local trace that checkpoint wrote 40 022 pages (~156 MB) in 672 ms, and
-  both lanes' first rescans ran during it.
-- **Against it:** a scratch probe with a 38 000-page checkpoint (1.2-1.3 s) moved the `small` scan only from 7-8 to 9-12 ms
-  and the `big` one from 51 to 73-89 ms. The checkpoint alone does not block readers; a slow CI disk is an inference.
-- On an overloaded local machine a `small` search took 2725 ms with NO padding scan in it, so a slow search is not always
-  the padding. The new lines tell the two apart.
+What the CI logs show: 2049 and 2082 ms sit just above `DEFAULT_PADDING_WAIT_MS` (2000), and both were the last search of
+the window. The window ended ~2 s after the run should have landed, so the last `big` poll probably waited as long. The logs
+do not say whether the `small` search waited in a lane's queue or was scanned slowly.
 
-### (b) d2, likely: `git` is started synchronously on the server thread (OPEN)
+What local runs show:
 
-- Node's `execFile` waits for the result asynchronously but creates the process synchronously. The freshness gate starts
-  `git status` on that path (`gitHelpers.ts`), and the comment above `headShaPlan` there already records 1.9 s for one spawn.
-- Local trace of server A's main thread (200-file fixture, busy machine): 14 git spawns, 122 ms at most. Outside start-up
-  no SQLite call exceeded 3 ms. A second trace saw no SQL write on that thread, so no wait for the write lock, and file
-  writes of the run marker, ledger and lock of 28 ms at most.
-- No CI trace shows the call that took 4309 ms.
+- **The normal landing is fast.** The refresh worker posts its result and only then runs the PASSIVE checkpoint
+  (`refreshWorker.ts`). In one trace it wrote 40 022 pages (~156 MB) in 672 ms. Meanwhile one lane served both repos' first
+  rescans, one after the other: `small` 25 ms, `big` 151 ms. The other lane got no search, so that trace says nothing
+  about two lanes being slow together.
+- **A checkpoint alone does not cause it here.** Scratch probe, 38 000 pages: checkpoint 860-900 ms, `small` scan at most
+  5 ms with or without it, `big` 27-32 ms without and 37 ms with it.
+- **Held lanes give the CI shape.** With every lane held for 2.6 s from the landing (one-off control), the search took
+  2205 ms: `skipped:budget = lane queue 2365 + scan 11`. This shows the shape a queue wait has, not that CI had one.
+- **The disk can stall right at a landing.** In a green run (12:10-12:11, 29 Dec) the separate probe process saw one 4 KB
+  write + fsync take 2402 ms @+5753. The run landed @+5763, and its checkpoint started only @+8137. A search posted then
+  could have waited as on CI; the window had already closed. What stalled the disk is unknown.
+- On an overloaded machine a `small` search took 2725 ms with NO padding scan, so a slow one is not always the padding.
+
+### (b) d2: the server thread is held for seconds (OPEN, cause unknown; git process creation is one candidate)
+
+- Node's `execFile` waits for the result asynchronously but creates the process synchronously, and the freshness gate starts
+  `git` that way (`gitHelpers.ts`). In a local trace (200-file fixture, busy machine) server A's main thread made 11 git
+  spawns, at most 96.5 ms each. Outside start-up no SQLite call there exceeded 3 ms. Another trace saw no SQL write on that
+  thread in the window, so no wait for the write lock, and file writes of at most 28 ms.
+- With the observer on, a 102 ms late tick held a 78 ms `git status` spawn. Nothing local shows a spawn of seconds inside the
+  server, and no CI trace names the call that took 4309 ms.
+- **A local block that is not a git spawn.** `test:freshness-worker` with CI=true went red once in the quiet slot (29 Dec):
+
+  | What | Local time | In the window |
+  |---|---|---|
+  | server-thread block, 2920 ms | 12:08:58.691-12:09:01.611 | @+229 to @+3149 |
+  | probe process: one 4 KB write + fsync, 2488 ms | 12:08:58.892-12:09:01.380 | @+430 to @+2918 |
+  | probe process: one `git` spawn, 674 ms | 12:09:01.381-12:09:02.055 | @+2919 to @+3593 |
+
+  The observer's sync calls add up to **228 ms** of the block (longest: `fs.lstatSync` on `big/.git`, 226 ms). The other
+  **~2690 ms it could NOT name**. The disk was slow for more than our server at that time. Which load caused it is unknown:
+  a file search by another session (about 12:08-12:10) and Windows maintenance (TiWorker from 12:08:17, VSSVC from 12:08:31)
+  both overlap the run.
 
 ### What was added (prints only)
 
 - `_lagSampler.mjs`, `LAG_SAMPLER_OBSERVE=1` (both harnesses set it; `LAG_SAMPLER_OBSERVE=0` turns it off): each KNN
-  search's wait in its lane's queue and its own scan time, each WAL checkpoint, and the longest synchronous process
-  creation, SQLite or fs call inside each late tick.
-- `startStallProbe`: a separate process that times its own timer, a 4 KB write + fsync and a `git` spawn. It fails nothing;
-  a silent probe is printed as such.
+  search's wait in its lane's queue and its own scan time, each WAL checkpoint, and the longest synchronous call inside each
+  late tick, with the sum of all of them.
+- `startStallProbe`: a separate process that times its own timer, a 4 KB write + fsync and a `git` spawn. It fails nothing.
+  It says when it exited, went silent or was still inside a call.
 - Both harnesses print these as `[metric]` lines, which `run-tests.mjs` shows on green runs too.
-- Checked: with every lane held on the real worker client, a search answered `budget` after 2013 ms and its line said queue
-  2600 ms, scan 0. `test:index-lock-contention` once each way: longest late tick 102 ms with the observer, 120 ms without.
-- How to read a red:
-  - (a) high `lane queue` = MCP-ISSUE-136 again; high `scan` beside a checkpoint = d1; `no padding scan` = neither.
-  - (b) the block's longest sync call is named; `git spawn` supports d2. Slow probe values at the same time point to the
-    machine, but the probe also feels disk load that the server causes, so they do not clear the server.
+- **Limits.** The observer sees `ChildProcess.spawn` (so `spawn` and `execFile`), SQLite `run`/`get`/`all`/`exec`/`pragma`
+  and the public `fs.*Sync` functions. It does not see `execFileSync`, `spawnSync`, `Statement.iterate`, or anything below
+  those functions. A block much longer than its `all … ms` was spent in something it does not see.
+- **How to read a red:**
+  - (a) high `lane queue` = queueing, as in MCP-ISSUE-136; high `scan` = the scan itself was slow; `no padding scan` =
+    neither.
+  - (b) the longest sync call is named; compare `all … ms` with the block.
+  - Slow probe values at the same time mean that the disk or process creation was slow outside the server too. The probe
+    also feels load that the server causes, so they do not clear the server.
+- **Does the observer cause reds?** No sign of it: six plain freshness runs in the order on, off, off, on, on, off were all
+  green. `test:index-lock-contention` once each way: longest late tick 102 ms on, 120 ms off (before the probe was last changed).
 
 - **Workaround used:** rerun of the failed CI attempt.
 - **Enhancement proposal:** decide after CI data: move the checkpoint away from the first searches after a landing, start
   `git` off the server thread, or judge samples against a machine-stall control.
-- **Evidence:** `~/.claude/handover/briefs/2026-12-29-mcp-local-ci-timing-evidence.md`.
+- **Evidence:** `~/.claude/handover/briefs/2026-12-29-mcp-local-ci-timing-evidence.md` and its `-raw/` folder.
