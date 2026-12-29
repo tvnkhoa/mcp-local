@@ -34,6 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeTempDir } from "./_fixtures.mjs";
 import { attachServerStderr } from "./_serverStderr.mjs";
+import { startStallProbe } from "./_lagSampler.mjs";
 import "./_indexWait.mjs";
 
 const GENERATED_FILES = Number(process.env.FRESHNESS_WORKER_FIXTURE_FILES ?? 1500);
@@ -51,6 +52,8 @@ const BUDGET_MS = 300;
 const BLOCK_FLOOR_MS = 250;
 const BLOCK_PER_SETUP_RUN = 0.035;
 const INJECT_BLOCK_MS = Number(process.env.FRESHNESS_WORKER_INJECT_BLOCK_MS ?? 0);
+// MCP-ISSUE-140: the observer (_lagSampler.mjs) only prints: where each small search's wait went. LAG_SAMPLER_OBSERVE=0 turns it off.
+const OBSERVE = process.env.LAG_SAMPLER_OBSERVE ?? "1";
 
 let passed = 0, failed = 0;
 function assert(cond, label, detail = "") {
@@ -148,13 +151,16 @@ const transport = new StdioClientTransport({
     CODEBASE_INDEX_DB_PATH: dbPath,
     CODEBASE_INDEX_LLM_ENABLED: "false",
     CODEBASE_INDEX_QUERY_REFRESH_BUDGET_MS: String(BUDGET_MS),
-    LAG_SAMPLER_REPORT_MS: "100"
+    LAG_SAMPLER_REPORT_MS: "100",
+    LAG_SAMPLER_OBSERVE: OBSERVE
   },
   stderr: "pipe"
 });
 const lags = [];
 const knnDelays = [];
+const observed = [];
 let landedLine = null;
+let landedAt = 0;
 let buf = "";
 transport.stderr?.on("data", (d) => {
   buf += d.toString();
@@ -165,7 +171,8 @@ transport.stderr?.on("data", (d) => {
     const m = /^\[lag-sampler\] (.*)$/.exec(line);
     if (m) { try { lags.push(JSON.parse(m[1])); } catch { /* partial line */ } }
     else if (line.startsWith("[knn-delay] ")) { try { knnDelays.push(JSON.parse(line.slice(12))); } catch { /* partial line */ } }
-    else if (line.includes(`✓ index ${bigRepo}`)) landedLine = line.trim();
+    else if (line.startsWith("[lag-observe] ")) { try { observed.push(JSON.parse(line.slice(14))); } catch { /* partial line */ } }
+    else if (line.includes(`✓ index ${bigRepo}`)) { landedLine = line.trim(); landedAt = Date.now(); }
   }
 });
 const client = new Client({ name: "test-freshness-worker", version: "0.1.0" });
@@ -178,6 +185,7 @@ async function call(name, args) {
   return { ms: Math.round(performance.now() - t0), body: js(r), text: txt(r) };
 }
 
+let stallProbe = null;
 try {
   let setupBigMs = 0;
   for (const [repoId, repoPath] of [[bigRepo, bigDir], [smallRepo, smallDir]]) {
@@ -209,6 +217,7 @@ try {
     appendFileSync(join(bigDir, `src/m${Math.floor(i / 100)}/file${i}.ts`), `\nexport function dirtyEdit_${i}(): number {\n  return fn_${(i + 1) % GENERATED_FILES}_0(${i});\n}\n`);
   }
   const lagFloor = lags.length;
+  if (OBSERVE === "1") stallProbe = startStallProbe(root); // only now: its own git spawns must not slow the settle phase
   // MCP-ISSUE-125: the window ends when THIS refresh lands (its own "✓ index" line), not at the first answer that is
   // not "refreshing". A tree check slower than BUDGET_MS (two git spawns: 180-370 ms on a busy Windows machine) answers
   // "refreshing … checking the working tree" on an index that is already current, so that signal stretched a 5 s
@@ -229,8 +238,9 @@ try {
   const smallLoop = (async () => {
     await sleep(50);
     while (!stop) {
+      const at = Date.now();
       const s = await call("search_symbols", { repoId: smallRepo, query: "smallBeta", strategy: "name", limit: 5 });
-      smallTimes.push({ ms: s.ms, ok: s.text.includes("smallBeta"), state: s.body?.freshness?.state ?? "fresh", reason: (s.body?.freshness?.reason ?? "").slice(0, 40) });
+      smallTimes.push({ at: at - t0, ms: s.ms, paddingSkipped: s.body?.paddingSkipped, ok: s.text.includes("smallBeta"), state: s.body?.freshness?.state ?? "fresh", reason: (s.body?.freshness?.reason ?? "").slice(0, 40) });
       await sleep(150);
     }
   })();
@@ -302,6 +312,25 @@ try {
   }
   assert(probes.length >= 5 && maxProbe < BLOCK_MS, `(b) a trivial tool answers in < ${BLOCK_MS} ms throughout`, `n=${probes.length} max=${maxProbe}`);
 
+  if (stallProbe) {
+    // MCP-ISSUE-140: a scan or checkpoint is written when it ENDS, so give the ones of this window up to 5 s.
+    const scanOf = (s) => observed.find((o) => o.kind === "knn" && o.repoId === smallRepo && o.postedAt >= t0 + s.at && o.postedAt <= t0 + s.at + s.ms);
+    const checkpoints = () => observed.filter((o) => o.kind === "checkpoint" && o.at >= t0);
+    for (let i = 0; i < 20 && (checkpoints().length === 0 || smallTimes.some((s) => s.paddingSkipped && !scanOf(s))); i++) await sleep(250);
+    // run-tests.mjs cuts a metric line at 300 characters: the 3 slowest of each kind, the rest counted.
+    const top = (list, cost, text) => {
+      const shown = [...list].sort((a, b) => cost(b) - cost(a)).slice(0, 3).map(text).join("; ");
+      return shown ? `${shown}${list.length > 3 ? `; +${list.length - 3} more` : ""}` : "none";
+    };
+    const lane = (o) => (o ? `lane queue ${o.queueMs} + scan ${o.scanMs}` : "no scan record");
+    const isPadded = (s) => Boolean(scanOf(s) || s.paddingSkipped);
+    const bigScans = observed.filter((o) => o.kind === "knn" && o.repoId === bigRepo && o.postedAt >= t0);
+    console.log(`  info  [metric] small searches: ${smallTimes.length}, slowest ${top(smallTimes, (s) => s.ms, (s) => `${s.ms} ms @+${s.at}${isPadded(s) ? "" : " (no padding scan)"}`)}`);
+    console.log(`  info  [metric] small padded: ${top(smallTimes.filter(isPadded), (s) => s.ms, (s) => `${s.ms} ms @+${s.at}${s.paddingSkipped ? ` skipped:${s.paddingSkipped}` : ""} = ${lane(scanOf(s))}`)}`);
+    console.log(`  info  [metric] ${landedLine ? `run landed @+${landedAt - t0}` : "no run line seen"}; checkpoints ${top(checkpoints(), (o) => o.ms, (o) => `${o.ms} ms @+${o.at - t0} (${o.pages} pages)`)}; big scans ${top(bigScans, (o) => o.queueMs + o.scanMs, (o) => `@+${o.postedAt - t0} ${lane(o)}`)}`);
+    console.log(`  info  [metric] ${stallProbe.summary(t0, t1)}`);
+  }
+
   // (a) in flight (row 4): the production case the settle-phase change must not hide — a user searches while an
   // earlier padded scan is still running. Deterministic under KNN_DELAY: a landed run re-arms every lane, the old
   // delayed scans are waited out, then a padded big search starts a delayed scan and is NOT awaited while small is
@@ -329,6 +358,7 @@ try {
     assert(during.every((s) => s.ok && s.ms < 1000), "(a) in flight: each small search answers in < 1 s", JSON.stringify(during));
   }
 } finally {
+  stallProbe?.stop();
   // Row 15: the race's timer is cleared once close settles. Left running, it held the event loop 5 s into (c) and hid
   // that (c) holds nothing of its own — the CI exit 13 (69ae7e7, run 42772428018).
   let closeBound;
