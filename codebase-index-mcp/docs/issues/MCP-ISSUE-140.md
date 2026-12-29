@@ -36,12 +36,16 @@ What local runs show:
 ### (b) d2: the server thread is held for seconds (OPEN, cause unknown; git process creation is one candidate)
 
 - Node's `execFile` waits for the result asynchronously but creates the process synchronously, and the freshness gate starts
-  `git` that way (`gitHelpers.ts`). In a local trace (200-file fixture, busy machine) server A's main thread made 11 git
-  spawns, at most 96.5 ms each. Outside start-up no SQLite call there exceeded 3 ms. Another trace saw no SQL write on that
-  thread in the window, so no wait for the write lock, and file writes of at most 28 ms.
+  `git` that way (`gitHelpers.ts`). Two local traces of `test:index-lock-contention` (200-file fixture, busy machine) looked
+  at server A's main thread. Each trace file stops before the harness ended, so the claims hold only up to its last row:
+  - `trace2b` covers all of the second `big` run (10.8 s, from its run marker to the marker's removal) and 0.9 s more. In that
+    part it logged no SQL write on the main thread, so no wait for the write lock there, and no `fs.*Sync` call above 26 ms.
+  - `trace3b` ends 10.0 s after the `git` spawns with which both servers appear to start their runs (window 8.7 s). Up to
+    there, server start-up included, it logged 11 git spawns of at most 96.5 ms each, and after start-up no SQLite
+    `run`/`get`/`all` above 3 ms.
 - With the observer on, a 102 ms late tick held a 78 ms `git status` spawn. Nothing local shows a spawn of seconds inside the
   server, and no CI trace names the call that took 4309 ms.
-- **A local block that is not a git spawn.** `test:freshness-worker` with CI=true went red once in the quiet slot (29 Dec):
+- **A local block of 2.9 s in which the observer saw no git spawn.** `test:freshness-worker` with CI=true went red once in the quiet slot (29 Dec):
 
   | What | Local time | In the window |
   |---|---|---|
@@ -50,9 +54,13 @@ What local runs show:
   | probe process: one `git` spawn, 674 ms | 12:09:01.381-12:09:02.055 | @+2919 to @+3593 |
 
   The observer's sync calls add up to **228 ms** of the block (longest: `fs.lstatSync` on `big/.git`, 226 ms). The other
-  **~2690 ms it could NOT name**. The disk was slow for more than our server at that time. Which load caused it is unknown:
-  a file search by another session (about 12:08-12:10) and Windows maintenance (TiWorker from 12:08:17, VSSVC from 12:08:31)
-  both overlap the run.
+  **~2690 ms it could NOT name**; an `execFileSync` would not show either (Limits, below). The disk was slow for more than
+  our server at that time. What caused it is not proven:
+  - A scheduled Windows restore point is a strong candidate, by timing only. Event log (`raw/eventlog-run8.txt`): snapshot
+    started 12:08:56.9, shadow copy volume up 12:09:02.5, restore point done 12:09:06.1. The block lies inside that span.
+    It says nothing about CI.
+  - Reported by other sessions, no saved output: a file search at about 12:08-12:10, TiWorker from 12:08:17, VSSVC from
+    12:08:31.
 
 ### What was added (prints only)
 
@@ -71,8 +79,18 @@ What local runs show:
   - (b) the longest sync call is named; compare `all … ms` with the block.
   - Slow probe values at the same time mean that the disk or process creation was slow outside the server too. The probe
     also feels load that the server causes, so they do not clear the server.
-- **Does the observer cause reds?** No sign of it: six plain freshness runs in the order on, off, off, on, on, off were all
-  green. `test:index-lock-contention` once each way: longest late tick 102 ms on, 120 ms off (before the probe was last changed).
+- **Does the observer cause reds?** Not settled. All `test:freshness-worker` runs of 29 Dec, intended reds left out:
+
+  | Observer | Green | Unexpected red |
+  |---|---|---|
+  | on | 4: slot run 2, and 3 of the six on/off runs | 5: slot run 8 (CI=true), and the settle step in all 4 runs before the first commit (`raw/pre-*.log`; 3 of them also held the lanes) |
+  | off | 4: slot run 1, and 3 of the six on/off runs | 0 |
+  | harness unmodified | 2 on a loaded machine, one with a scratch trace | 0 |
+
+  So every unexpected red had the observer ON. The six runs in the order on, off, off, on, on, off were green both ways.
+  Load (the 4 early runs) or a disk stall (run 8) is likelier than the observer, but that is an inference.
+  `test:index-lock-contention` was green both ways: longest late tick 102 ms on, 120 ms off (before the probe was last changed).
+  Main's CI runs have no observer, so they are the comparison for this branch's CI runs.
 
 - **Workaround used:** rerun of the failed CI attempt.
 - **Enhancement proposal:** decide after CI data: move the checkpoint away from the first searches after a landing, start
