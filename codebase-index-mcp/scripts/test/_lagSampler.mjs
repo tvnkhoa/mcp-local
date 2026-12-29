@@ -85,28 +85,38 @@ function observe() {
   syncBuiltinESMExports();
 }
 
-/** The probe process: every 250 ms a small write + fsync in `dir`, every 4th round the sync part of starting git. */
+/**
+ * The probe process: every 250 ms a small write + fsync in `dir`, every 4th round the sync part of starting git. Each call
+ * is announced before it starts, with a synchronous write, so one that never returns is seen as still running.
+ */
 function probe(dir) {
   const file = join(dir, "stall-probe.tmp");
-  const timed = (fn) => { const t0 = performance.now(); fn(); return Math.round(performance.now() - t0); };
+  const line = (o) => fs.writeSync(1, `${JSON.stringify({ at: Date.now(), ...o })}\n`);
+  const timed = (key, fn) => { line({ begin: key }); const at = Date.now(); const t0 = performance.now(); fn(); line({ at, [key]: Math.round(performance.now() - t0) }); };
   let due = performance.now() + 250;
   let n = 0;
   setInterval(() => {
-    const row = { at: Date.now(), timer: Math.max(0, Math.round(performance.now() - due)) };
-    row.fsync = timed(() => { const fd = fs.openSync(file, "w"); fs.writeSync(fd, "x".repeat(4096)); fs.fsyncSync(fd); fs.closeSync(fd); });
-    if (n++ % 4 === 0) row.spawn = timed(() => cp.spawn("git", ["--version"], { stdio: "ignore", windowsHide: true }).on("error", () => {}));
-    process.stdout.write(`${JSON.stringify(row)}\n`);
-    due = performance.now() + 250;
+    const start = performance.now();
+    line({ timer: Math.max(0, Math.round(start - due)) });
+    timed("fsync", () => { const fd = fs.openSync(file, "w"); fs.writeSync(fd, "x".repeat(4096)); fs.fsyncSync(fd); fs.closeSync(fd); });
+    if (n++ % 4 === 0) timed("spawn", () => cp.spawn("git", ["--version"], { stdio: "ignore", windowsHide: true }).on("error", () => {}));
+    // Node repeats from the callback's START, or right after a callback longer than the interval.
+    due = Math.max(start + 250, performance.now());
   }, 250);
   process.stdin.on("end", () => process.exit(0)).on("error", () => process.exit(0)).resume(); // the harness is gone
 }
 
-/** Starts the probe process. `summary(t0, t1)` is one line: the worst of each measure in the window, or that it is silent. */
+/**
+ * Starts the probe process. `summary(t0, t1)` is one line: the worst of each measure in the window, and whether the probe
+ * exited, went silent, or was still inside a call.
+ */
 export function startStallProbe(dir) {
   const child = cp.spawn(process.execPath, [SELF, dir], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   const rows = [];
   let buf = "";
-  child.on("error", () => {});
+  let exitedAt = Infinity;
+  child.on("error", () => { exitedAt = Date.now(); });
+  child.on("exit", () => { exitedAt = Date.now(); });
   child.stdin.on("error", () => {});
   child.stdout.on("data", (d) => {
     const lines = (buf + d).split("\n");
@@ -117,9 +127,13 @@ export function startStallProbe(dir) {
     stop: () => child.kill(),
     summary: (t0, t1) => {
       const seen = rows.filter((r) => r.at >= t0 && r.at <= t1);
-      if (seen.length === 0) return "machine probe SILENT in the window (no reading)";
       const worst = (k) => { const r = seen.filter((x) => x[k] !== undefined).sort((a, b) => b[k] - a[k])[0]; return r ? `${r[k]} ms @+${r.at - t0}` : "n/a"; };
-      return `machine probe (own process) n=${seen.length}, worst: timer late ${worst("timer")}, 4 KB write+fsync ${worst("fsync")}, git spawn ${worst("spawn")}`;
+      const last = rows.at(-1);
+      const state = exitedAt <= t1 ? `; PROBE EXITED @+${exitedAt - t0}`
+        : last?.begin && last.at <= t1 ? `; ${last.begin} STILL RUNNING after ${Date.now() - last.at} ms`
+        : last && t1 - last.at > 1000 ? `; SILENT since @+${last.at - t0}` : "";
+      if (seen.length === 0) return `machine probe: NO READING in the window${state}`;
+      return `machine probe (own process) n=${seen.filter((r) => r.timer !== undefined).length}, worst: timer late ${worst("timer")}, 4 KB write+fsync ${worst("fsync")}, git spawn ${worst("spawn")}${state}`;
     }
   };
 }

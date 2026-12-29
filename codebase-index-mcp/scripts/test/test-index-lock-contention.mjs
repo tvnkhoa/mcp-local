@@ -332,9 +332,10 @@ try {
   const labelled = blocks.map((l) => { const r = inFlight(l); return { ...l, read: r ? `#${r.i} ${r.repo} ${r.ms} ms${r.body?.freshness?.state ? ` ${r.body.freshness.state}` : ""}` : "none" }; });
   if (blocks.length > 0) console.log(`  info  late ticks: ${labelled.map((l) => `${l.blockedMs} ms @+${l.at - t0} (read ${l.read})`).join("; ")}`);
   if (stallProbe) {
-    const worst = [...labelled].sort((a, b) => b.blockedMs - a.blockedMs).slice(0, 2)
-      .map((l) => `${l.blockedMs} ms @+${l.at - t0} in read ${l.read}: ${l.sync ? `longest sync call ${l.sync.ms} ms (${l.sync.what.slice(0, 45)}), all ${l.sync.totalMs} ms` : "no sync call seen"}`);
-    console.log(`  info  [metric] worst late ticks: ${worst.join("; ") || "none"}`);
+    // One line per block: run-tests.mjs cuts a metric line at 300 characters.
+    for (const l of [...labelled].sort((a, b) => b.blockedMs - a.blockedMs).slice(0, 2)) {
+      console.log(`  info  [metric] late tick ${l.blockedMs} ms @+${l.at - t0} in read ${l.read}: ${l.sync ? `longest sync call ${l.sync.ms} ms (${l.sync.what}), all ${l.sync.totalMs} ms` : "no sync call seen"}`);
+    }
     console.log(`  info  [metric] ${stallProbe.summary(t0, t1)}`);
   }
   assert(maxLag <= MAX_BLOCK_MS, `(b) no server-thread block > ${MAX_BLOCK_MS} ms`, JSON.stringify(labelled.slice(0, 10)));

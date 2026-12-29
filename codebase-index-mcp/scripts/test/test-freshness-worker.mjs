@@ -317,14 +317,17 @@ try {
     const scanOf = (s) => observed.find((o) => o.kind === "knn" && o.repoId === smallRepo && o.postedAt >= t0 + s.at && o.postedAt <= t0 + s.at + s.ms);
     const checkpoints = () => observed.filter((o) => o.kind === "checkpoint" && o.at >= t0);
     for (let i = 0; i < 20 && (checkpoints().length === 0 || smallTimes.some((s) => s.paddingSkipped && !scanOf(s))); i++) await sleep(250);
-    const slowest = smallTimes.reduce((a, b) => (b.ms > a.ms ? b : a));
-    const padded = smallTimes.filter((s) => scanOf(s) || s.paddingSkipped).map((s) => {
-      const o = scanOf(s);
-      return `${s.ms} ms @+${s.at}${s.paddingSkipped ? ` skipped:${s.paddingSkipped}` : ""} = ${o ? `lane queue ${o.queueMs} + scan ${o.scanMs}` : "no scan record"}`;
-    });
-    const bigScans = observed.filter((o) => o.kind === "knn" && o.repoId === bigRepo && o.postedAt >= t0).map((o) => `@+${o.postedAt - t0} lane queue ${o.queueMs} + scan ${o.scanMs}`);
-    console.log(`  info  [metric] small searches: ${smallTimes.length}, slowest ${slowest.ms} ms @+${slowest.at} (${scanOf(slowest) || slowest.paddingSkipped ? "padded" : "no padding scan"}); padded by a scan: ${padded.join("; ") || "none"}`);
-    console.log(`  info  [metric] run landed @+${landedAt - t0}; checkpoints ${checkpoints().map((o) => `${o.ms} ms @+${o.at - t0} (${o.pages} pages)`).join(", ") || "none seen"}; big scans ${bigScans.join("; ") || "none"}`);
+    // run-tests.mjs cuts a metric line at 300 characters: the 3 slowest of each kind, the rest counted.
+    const top = (list, cost, text) => {
+      const shown = [...list].sort((a, b) => cost(b) - cost(a)).slice(0, 3).map(text).join("; ");
+      return shown ? `${shown}${list.length > 3 ? `; +${list.length - 3} more` : ""}` : "none";
+    };
+    const lane = (o) => (o ? `lane queue ${o.queueMs} + scan ${o.scanMs}` : "no scan record");
+    const isPadded = (s) => Boolean(scanOf(s) || s.paddingSkipped);
+    const bigScans = observed.filter((o) => o.kind === "knn" && o.repoId === bigRepo && o.postedAt >= t0);
+    console.log(`  info  [metric] small searches: ${smallTimes.length}, slowest ${top(smallTimes, (s) => s.ms, (s) => `${s.ms} ms @+${s.at}${isPadded(s) ? "" : " (no padding scan)"}`)}`);
+    console.log(`  info  [metric] small padded: ${top(smallTimes.filter(isPadded), (s) => s.ms, (s) => `${s.ms} ms @+${s.at}${s.paddingSkipped ? ` skipped:${s.paddingSkipped}` : ""} = ${lane(scanOf(s))}`)}`);
+    console.log(`  info  [metric] ${landedLine ? `run landed @+${landedAt - t0}` : "no run line seen"}; checkpoints ${top(checkpoints(), (o) => o.ms, (o) => `${o.ms} ms @+${o.at - t0} (${o.pages} pages)`)}; big scans ${top(bigScans, (o) => o.queueMs + o.scanMs, (o) => `@+${o.postedAt - t0} ${lane(o)}`)}`);
     console.log(`  info  [metric] ${stallProbe.summary(t0, t1)}`);
   }
 
