@@ -172,6 +172,34 @@ test("a nested repository is searched only when named", async () => {
   assert.deepEqual(await found(root, { filePathPrefix: "nested" }), ["nested/n.txt"]);
 });
 
+test("files below a junction are outside the repo: git lists them, scanAll does not read them", async () => {
+  const root = gitRepo("a.txt", "was/dir/t.txt");
+  const outside = tempDir();
+  write(outside, "secret-plan.txt", "deep/x.txt", "dir/t.txt");
+  fs.rmSync(path.join(root, "was"), { recursive: true });
+  // An untracked junction, and a tracked folder replaced by one.
+  for (const link of ["jlink", "was"]) {
+    fs.symlinkSync(outside, path.join(root, link), "junction");
+    links.push(path.join(root, link));
+  }
+  const r = await scan(root);
+  assert.equal(r.gitVisibleOnly, true);
+  assert.deepEqual(r.matches.map((m) => m.filePath), ["a.txt"]);
+  assert.deepEqual(await found(root, { filePathPrefix: ["jlink", "was"] }), []);
+});
+
+test("a name that starts with a space, first in git's list, is found", async () => {
+  assert.deepEqual(await found(gitRepo(" first.txt", "z.txt")), [" first.txt", "z.txt"]);
+});
+
+test("an empty prefix beside a real one walks: the named ignored folder is searched", async () => {
+  const root = gitRepo("a.txt");
+  write(root, "runs/x.txt");
+  const r = await scan(root, { filePathPrefix: ["./", "runs/"] });
+  assert.deepEqual(r.matches.map((m) => m.filePath), ["a.txt", "runs/x.txt"]);
+  assert.equal(r.gitVisibleOnly, false);
+});
+
 test("names that are not ASCII are found from git's list and from the walk", async () => {
   const root = gitRepo("tài liệu/chương một.txt", "数据/章.txt");
   assert.deepEqual((await found(root)).sort(), ["tài liệu/chương một.txt", "数据/章.txt"].sort());
@@ -224,6 +252,19 @@ test("2,500 files: localeCompare order across sort chunks, and pages add up to o
   } while (afterPath !== undefined);
   assert.deepEqual(paged, sorted);
   assert.equal(last.total, 2_500);
+});
+
+test("the walk, the scope filter, the sort and the scan each offer the event loop a turn per file", async (t) => {
+  const N = 2_500; // two sort chunks, so the merge runs
+  const names = Array.from({ length: N }, (_, i) => `f${i}.txt`);
+  t.mock.method(fs.promises, "readdir", async () => names.map((name) => ({ name, isDirectory: () => false })) as never);
+  t.mock.method(fs.promises, "stat", async () => { throw new Error("not read"); });
+  // A clock that jumps 100 ms per look: every yield point is due, so each yield is counted and none depends on speed.
+  let clock = 0;
+  t.mock.method(performance, "now", () => (clock += 100));
+  const turns = t.mock.method(globalThis, "setImmediate");
+  await scan(tempDir(), { filePathPrefix: "f" });
+  assert.ok(turns.mock.callCount() >= 4 * N, `${turns.mock.callCount()} turns for four passes over ${N} files`);
 });
 
 test("the tool's answer names what git's list left out, in every profile, and is silent for a named folder", async () => {

@@ -353,7 +353,7 @@ export async function handleSearchRegex(
   if (result.gitVisibleOnly) {
     coverage.knownGaps = [
       ...coverage.knownGaps,
-      "git-ignored files and nested repositories were not searched; name their folder in filePathPrefix to search them."
+      "git-ignored files and nested repositories were not searched; name their folder in filePathPrefix to search them, except build, vendor, asset and log folders (dist, node_modules, public, logs, ...), which scanAll never reads."
     ];
   }
   // MCP-ISSUE-100: ANY cap (match limit, scan cap, per-file cap) makes the answer partial, and every profile

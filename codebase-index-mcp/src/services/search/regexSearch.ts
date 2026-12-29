@@ -191,7 +191,7 @@ async function yieldIfDue(lastYield: number): Promise<number> {
   return performance.now();
 }
 
-/** Folders read at once by {@link walkFiles}. */
+/** Folders read at once by {@link walkFiles}, or checked at once by {@link withoutLinkedFolders}. */
 const WALK_CONCURRENCY = 16;
 
 /**
@@ -219,6 +219,36 @@ async function walkFiles(repoPath: string, prefixes: readonly string[]): Promise
     }
   }
   return files;
+}
+
+/**
+ * MCP-ISSUE-141: git's list without the files below a link. Git for Windows lists what an untracked junction points at,
+ * and a tracked folder may have been replaced by one: those files are outside the repo. Each folder is checked once.
+ */
+async function withoutLinkedFolders(repoPath: string, paths: readonly string[]): Promise<string[]> {
+  let lastYield = performance.now();
+  const folders = new Set<string>();
+  for (const p of paths) {
+    for (let end = p.lastIndexOf("/"); end > 0 && !folders.has(p.slice(0, end)); end = p.lastIndexOf("/", end - 1)) folders.add(p.slice(0, end));
+    lastYield = await yieldIfDue(lastYield);
+  }
+  const links: string[] = [];
+  const pending = [...folders];
+  while (pending.length > 0) {
+    await Promise.all(
+      pending.splice(-WALK_CONCURRENCY).map(async (dir) => {
+        // A folder that is gone holds nothing to read.
+        const stat = await fs.promises.lstat(path.join(repoPath, dir)).catch(() => null);
+        if (stat?.isSymbolicLink()) links.push(`${dir}/`);
+      })
+    );
+  }
+  const kept: string[] = [];
+  for (const p of paths) {
+    if (!links.some((link) => p.startsWith(link))) kept.push(p);
+    lastYield = await yieldIfDue(lastYield);
+  }
+  return kept;
 }
 
 const SORT_CHUNK = 2_000;
@@ -334,10 +364,10 @@ export async function searchRegexImpl(
   if (opts.scanAll) {
     // MCP-ISSUE-141: named folders are walked, git-ignored or not; the whole repo is git's own list. Without an
     // answer from git (or an empty one: a folder its parent repo ignores) the whole tree is walked.
-    const wholeRepo = prefixes.length === 0 || prefixes.includes("");
-    const visible = wholeRepo ? await listGitVisibleFilesAsync(repoPath) : null;
+    // An empty prefix (`./`) beside a real one keeps the walk, so an ignored folder named there is still searched.
+    const visible = prefixes.every((p) => p === "") ? await listGitVisibleFilesAsync(repoPath) : null;
     gitVisibleOnly = visible !== null && visible.length > 0;
-    const paths = visible !== null && visible.length > 0 ? visible : await walkFiles(repoPath, wholeRepo ? [] : prefixes);
+    const paths = visible !== null && visible.length > 0 ? await withoutLinkedFolders(repoPath, visible) : await walkFiles(repoPath, prefixes);
     candidates = paths.map((p) => ({ path: p, language: null }));
   } else {
     candidates = store.listIndexedFiles(repoId).map((f) => ({ path: normalizeRelativePath(f.path), language: f.language }));

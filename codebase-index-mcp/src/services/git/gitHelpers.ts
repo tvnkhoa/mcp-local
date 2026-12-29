@@ -642,10 +642,14 @@ const LS_VISIBLE_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
  * MCP-ISSUE-141: the same list without holding the server thread. A nested repo (git prints it as one entry, `dir/`)
  * is left out. `null` when git gave no answer: not a repo, no git, a timeout.
  */
-export async function listGitVisibleFilesAsync(repoPath: string): Promise<string[] | null> {
-  const r = await gitAsync(repoPath, LS_VISIBLE_ARGS, LS_VISIBLE_TIMEOUT_MS, LS_VISIBLE_MAX_BUFFER_BYTES);
-  if (r.status !== 0) return null;
-  return [...new Set(r.stdout.split("\0"))].filter((p) => p !== "" && !p.endsWith("/"));
+export function listGitVisibleFilesAsync(repoPath: string): Promise<string[] | null> {
+  const options = { cwd: repoPath, encoding: "utf8", timeout: LS_VISIBLE_TIMEOUT_MS, maxBuffer: LS_VISIBLE_MAX_BUFFER_BYTES, windowsHide: true } as const;
+  return new Promise((resolve) => {
+    // Not gitAsync: it trims the output, and the first name may start with a space.
+    execFile("git", LS_VISIBLE_ARGS, options, (error, stdout) => {
+      resolve(error ? null : [...new Set(stdout.split("\0"))].filter((p) => p !== "" && !p.endsWith("/")));
+    });
+  });
 }
 
 /**

@@ -17,7 +17,8 @@
     still a plain string start compared without case. A git-ignored folder that the caller names is searched.
   - Without one (or with an empty one, `./`): `git ls-files` (tracked, plus untracked and not ignored), run
     asynchronously. Git-ignored files and nested repositories are left out, and `coverage.knownGaps` says so. When git
-    gives no answer, or an empty list, the whole tree is walked as before.
+    gives no answer, or an empty list, the whole tree is walked as before. Files that git lists below a junction or a
+    symlinked folder are dropped: they are outside the repo.
   - The scope filters and the sort give the event loop a turn every 15 ms. One plain sort of 132,350 paths held the
     thread for 402-519 ms (`localeCompare`; 796-810 ms with one `Intl.Collator`), so it sorts in chunks and merges them.
     The order is unchanged, so `afterPath` / `skipMatches` / `total` stay exact. The listing has no cap.
@@ -27,10 +28,10 @@
   | Call | Before: stopped at | Before: longest block | After: total | After: longest block |
   |---|---|---|---|---|
   | the four prefixes (12:13:05) | 113.3 s | 70.2 s | 7.2 s | 32 ms |
-  | no prefix | 75.7 s | 38.9 s | 13.8 s | 40 ms |
+  | no prefix | 75.7 s | 38.9 s | 15.1 s | 40 ms |
   | prefix `runs/` | 114.0 s | 71.9 s | not finished at 55 s | 30 ms |
 
   The listing alone on 132,350 paths held in memory: 6.4 s, longest block 20 ms.
-- **Left:** a named folder as large as `runs/` no longer blocks other calls, but the call itself can still take longer
+- **Left:** git's list is parsed in one synchronous step (207 ms for 132,350 paths, measured in review), accepted. A named folder as large as `runs/` no longer blocks other calls, but the call itself can still take longer
   than a client waits.
 - **Tests:** `src/services/search/regexSearchScanAll.test.ts`, and step 2b of `scripts/test/test-search-regex.mjs`.
