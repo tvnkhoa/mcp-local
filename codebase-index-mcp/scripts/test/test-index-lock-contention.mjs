@@ -35,6 +35,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeTempDir } from "./_fixtures.mjs";
 import { attachServerStderr } from "./_serverStderr.mjs";
+import { startStallProbe } from "./_lagSampler.mjs";
 import "./_indexWait.mjs";
 
 const GENERATED_FILES = Number(process.env.LOCK_FIXTURE_FILES ?? 1200);
@@ -147,6 +148,8 @@ if (isMainThread) {
 }
 `)}`;
 const READ_SLACK_MS = 2000 * CI_FACTOR;
+// MCP-ISSUE-140: the observer (_lagSampler.mjs) only prints: the sync call inside each late tick. LAG_SAMPLER_OBSERVE=0 turns it off.
+const OBSERVE = process.env.LAG_SAMPLER_OBSERVE ?? "1";
 const LOCKED = /database is locked|SQLITE_BUSY/i;
 
 let passed = 0, failed = 0;
@@ -217,7 +220,8 @@ function server(name, withSampler, onLine) {
       CODEBASE_INDEX_DB_PATH: dbPath,
       CODEBASE_INDEX_LLM_ENABLED: "false",
       CODEBASE_INDEX_QUERY_REFRESH_BUDGET_MS: String(BUDGET_MS),
-      LAG_SAMPLER_REPORT_MS: "100"
+      LAG_SAMPLER_REPORT_MS: "100",
+      LAG_SAMPLER_OBSERVE: OBSERVE
     },
     stderr: "pipe"
   });
@@ -260,6 +264,7 @@ async function call(c, name, args) {
   }
 }
 
+let stallProbe = null;
 try {
   // Baseline: small and a first version of big, so big's second full run rewrites an existing repo.
   let baselineBigMs = 0;
@@ -273,6 +278,7 @@ try {
   // Dirty small: every read on it now goes through a gate refresh.
   appendFileSync(join(repos.small.dir, "src/a.ts"), "\nexport function lockProbeEdit(): number {\n  return 2;\n}\n");
 
+  if (OBSERVE === "1") stallProbe = startStallProbe(root); // after the baseline run, which sets the bound
   const t0 = Date.now();
   const lagFloor = lags.length;
   const bigRun = call(A.client, "index_repository", { wait: true, repoId: repos.big.id, repoPath: repos.big.dir, mode: "full" });
@@ -325,6 +331,12 @@ try {
   const inFlight = (l) => reads.find((r) => r.startedAt <= l.at && l.at <= r.endedAt + 50);
   const labelled = blocks.map((l) => { const r = inFlight(l); return { ...l, read: r ? `#${r.i} ${r.repo} ${r.ms} ms${r.body?.freshness?.state ? ` ${r.body.freshness.state}` : ""}` : "none" }; });
   if (blocks.length > 0) console.log(`  info  late ticks: ${labelled.map((l) => `${l.blockedMs} ms @+${l.at - t0} (read ${l.read})`).join("; ")}`);
+  if (stallProbe) {
+    const worst = [...labelled].sort((a, b) => b.blockedMs - a.blockedMs).slice(0, 2)
+      .map((l) => `${l.blockedMs} ms @+${l.at - t0} in read ${l.read}: ${l.sync ? `longest sync call ${l.sync.ms} ms (${l.sync.what.slice(0, 45)}), all ${l.sync.totalMs} ms` : "no sync call seen"}`);
+    console.log(`  info  [metric] worst late ticks: ${worst.join("; ") || "none"}`);
+    console.log(`  info  [metric] ${stallProbe.summary(t0, t1)}`);
+  }
   assert(maxLag <= MAX_BLOCK_MS, `(b) no server-thread block > ${MAX_BLOCK_MS} ms`, JSON.stringify(labelled.slice(0, 10)));
 
   let found = null;
@@ -352,6 +364,7 @@ try {
   }
   assert(found !== null, "(c) the dirty edit on the read repo is indexed once the queue drains");
 } finally {
+  stallProbe?.stop();
   await Promise.race([Promise.all([A.client.close().catch(() => {}), B.client.close().catch(() => {})]), sleep(5000)]);
 }
 
