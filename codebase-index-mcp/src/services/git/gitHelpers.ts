@@ -621,17 +621,35 @@ export async function readWorkingTreeStateAsync(repoPath: string): Promise<{ hea
  */
 export function listGitVisibleFiles(repoPath: string): Set<string> | null {
   try {
-    const out = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    const out = execFileSync("git", LS_VISIBLE_ARGS, {
       cwd: repoPath,
       encoding: "utf8",
-      timeout: 30_000,
-      maxBuffer: 256 * 1024 * 1024,
+      timeout: LS_VISIBLE_TIMEOUT_MS,
+      maxBuffer: LS_VISIBLE_MAX_BUFFER_BYTES,
       windowsHide: true
     });
     return new Set(out.split("\0").filter(Boolean).map((p) => p.replace(/\\/g, "/")));
   } catch {
     return null;
   }
+}
+
+const LS_VISIBLE_ARGS = ["-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+const LS_VISIBLE_TIMEOUT_MS = 30_000;
+const LS_VISIBLE_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+
+/**
+ * MCP-ISSUE-141: the same list without holding the server thread. A nested repo (git prints it as one entry, `dir/`)
+ * is left out. `null` when git gave no answer: not a repo, no git, a timeout.
+ */
+export function listGitVisibleFilesAsync(repoPath: string): Promise<string[] | null> {
+  const options = { cwd: repoPath, encoding: "utf8", timeout: LS_VISIBLE_TIMEOUT_MS, maxBuffer: LS_VISIBLE_MAX_BUFFER_BYTES, windowsHide: true } as const;
+  return new Promise((resolve) => {
+    // Not gitAsync: it trims the output, and the first name may start with a space.
+    execFile("git", LS_VISIBLE_ARGS, options, (error, stdout) => {
+      resolve(error ? null : [...new Set(stdout.split("\0"))].filter((p) => p !== "" && !p.endsWith("/")));
+    });
+  });
 }
 
 /**

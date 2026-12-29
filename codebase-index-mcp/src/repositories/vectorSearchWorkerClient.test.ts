@@ -612,7 +612,10 @@ test("join: a queued request is not joined while its lane is on another scan, no
   const retry = c.search("r", "q", 5, 20);
   assert.equal(searches("q"), 2, "a still-queued request is not joined");
   assert.deepEqual(await Promise.all([queued, retry]), [{ skipped: "budget" }, { skipped: "budget" }]);
-  // The lane moves to the first q after its deadline: the worker will drop it, so it is still not joined.
+  // The lane moves to the first q after its deadline: the worker will drop it, so it is still not joined. `budget` does
+  // not prove the deadline has passed: a 20 ms timer can fire while Date.now() is still 1 ms short (CI 52476416423).
+  const { deadline } = spawned.flatMap((w) => w.posted).find((r): r is SearchReq => r.kind === "search" && r.text === "q")!;
+  while (Date.now() < deadline!) await new Promise((r) => setTimeout(r, 1));
   held.get("a")!();
   await a;
   void c.search("r", "q", 5, 20);

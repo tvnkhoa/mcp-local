@@ -349,6 +349,13 @@ export async function handleSearchRegex(
     if (coverage.confidence === "high") coverage.confidence = "medium";
     coverage.suggestFallback ??= "narrow the scope with filePathPrefix / language / pathExclude so the whole candidate set fits under the cap.";
   }
+  // MCP-ISSUE-141: an answer from git's own list must not read as "absent everywhere".
+  if (result.gitVisibleOnly) {
+    coverage.knownGaps = [
+      ...coverage.knownGaps,
+      "git-ignored files and nested repositories were not searched; name their folder in filePathPrefix to search them, except build, vendor, asset and log folders (dist, node_modules, public, logs, ...), which scanAll never reads."
+    ];
+  }
   // MCP-ISSUE-100: ANY cap (match limit, scan cap, per-file cap) makes the answer partial, and every profile
   // says so — complete / warning / nextAfterPath survive nano, which drops most other fields.
   const truncation = truncated

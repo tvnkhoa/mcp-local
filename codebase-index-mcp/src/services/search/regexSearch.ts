@@ -1,6 +1,6 @@
 import fs from "node:fs";
+import path from "node:path";
 
-import { glob } from "glob";
 import { minimatch } from "minimatch";
 
 import type { SymbolRecord } from "../../types/index.js";
@@ -10,10 +10,11 @@ import {
   isLikelyMinified,
   isMinifiedCheckExempt,
   isExcludedByPath,
+  isIgnoredByIndexWalk,
   isSecretBearingFile,
-  INDEX_IGNORE_GLOBS,
   DEFAULT_MAX_MARKDOWN_BYTES
 } from "../indexing/fileFilter.js";
+import { listGitVisibleFilesAsync } from "../git/gitHelpers.js";
 import { assertSafeRepoFilePath, normalizeRelativePath } from "../refactor/refactorUtils.js";
 import { numberFromEnv } from "../../config/envConfig.js";
 
@@ -112,6 +113,8 @@ export type RegexSearchResult = {
   nextSkipMatches: number;
   /** True when `afterPath` was given and sorted past every in-scope file, so nothing was searched. */
   afterPathRemovedAll: boolean;
+  /** MCP-ISSUE-141: true when scanAll took git's own list, so git-ignored files and nested repositories were not searched. */
+  gitVisibleOnly: boolean;
   /** Files (first ${PER_FILE_CAP_REPORT_MAX}) where the per-file match cap hid further matches. */
   perFileCapFiles: string[];
   /**
@@ -188,6 +191,96 @@ async function yieldIfDue(lastYield: number): Promise<number> {
   return performance.now();
 }
 
+/** Folders read at once by {@link walkFiles}, or checked at once by {@link withoutLinkedFolders}. */
+const WALK_CONCURRENCY = 16;
+
+/**
+ * MCP-ISSUE-141: every file under `repoPath` whose folder can hold one of `prefixes` (lower-case; none = the whole
+ * tree), as repo-relative POSIX paths. Only folders on the way to a prefix, or under it, are read: a `glob("**\/*")`
+ * filtered afterwards walked 132,350 ignored files to find 753. Links are listed but not entered, as glob did.
+ */
+async function walkFiles(repoPath: string, prefixes: readonly string[]): Promise<string[]> {
+  const inReach = (dir: string): boolean =>
+    prefixes.length === 0 || prefixes.some((p) => p.startsWith(dir.toLowerCase()) || dir.toLowerCase().startsWith(p));
+  const files: string[] = [];
+  const pending = [""]; // "" is the root; any other folder ends with "/"
+  let lastYield = performance.now();
+  while (pending.length > 0) {
+    const batch = pending.splice(-WALK_CONCURRENCY);
+    // A folder that vanished or cannot be read is skipped.
+    const listed = await Promise.all(batch.map((dir) => fs.promises.readdir(path.join(repoPath, dir), { withFileTypes: true }).catch(() => [])));
+    for (const [i, entries] of listed.entries()) {
+      for (const entry of entries) {
+        const p = `${batch[i]}${entry.name}`;
+        if (!entry.isDirectory()) files.push(p);
+        else if (!isIgnoredByIndexWalk(`${p}/`) && inReach(`${p}/`)) pending.push(`${p}/`);
+        lastYield = await yieldIfDue(lastYield);
+      }
+    }
+  }
+  return files;
+}
+
+/**
+ * MCP-ISSUE-141: git's list without the files below a link. Git for Windows lists what an untracked junction points at,
+ * and a tracked folder may have been replaced by one: those files are outside the repo. Each folder is checked once.
+ */
+async function withoutLinkedFolders(repoPath: string, paths: readonly string[]): Promise<string[]> {
+  let lastYield = performance.now();
+  const folders = new Set<string>();
+  for (const p of paths) {
+    for (let end = p.lastIndexOf("/"); end > 0 && !folders.has(p.slice(0, end)); end = p.lastIndexOf("/", end - 1)) folders.add(p.slice(0, end));
+    lastYield = await yieldIfDue(lastYield);
+  }
+  const links: string[] = [];
+  const pending = [...folders];
+  while (pending.length > 0) {
+    await Promise.all(
+      pending.splice(-WALK_CONCURRENCY).map(async (dir) => {
+        // A folder that is gone holds nothing to read.
+        const stat = await fs.promises.lstat(path.join(repoPath, dir)).catch(() => null);
+        if (stat?.isSymbolicLink()) links.push(`${dir}/`);
+      })
+    );
+  }
+  const kept: string[] = [];
+  for (const p of paths) {
+    if (!links.some((link) => p.startsWith(link))) kept.push(p);
+    lastYield = await yieldIfDue(lastYield);
+  }
+  return kept;
+}
+
+const SORT_CHUNK = 2_000;
+
+/**
+ * Sorted by path in `localeCompare` order, giving the event loop its turns: one plain sort of the 132,350 paths of a
+ * named `runs/` held the thread for 400-520 ms (MCP-ISSUE-141).
+ */
+async function sortByPath<T extends { path: string }>(items: readonly T[]): Promise<T[]> {
+  let lastYield = performance.now();
+  let runs: T[][] = [];
+  for (let i = 0; i < items.length; i += SORT_CHUNK) {
+    runs.push(items.slice(i, i + SORT_CHUNK).sort((a, b) => a.path.localeCompare(b.path)));
+    lastYield = await yieldIfDue(lastYield);
+  }
+  while (runs.length > 1) {
+    const merged: T[][] = [];
+    for (let i = 0; i < runs.length; i += 2) {
+      const a = runs[i];
+      const b = runs[i + 1] ?? [];
+      const out: T[] = [];
+      for (let x = 0, y = 0; x < a.length || y < b.length; ) {
+        out.push(y >= b.length || (x < a.length && a[x].path.localeCompare(b[y].path) <= 0) ? a[x++] : b[y++]);
+        lastYield = await yieldIfDue(lastYield);
+      }
+      merged.push(out);
+    }
+    runs = merged;
+  }
+  return runs[0] ?? [];
+}
+
 export class RegexSearchError extends Error {
   readonly code: string;
 
@@ -232,8 +325,8 @@ function lineIndexForOffset(lineStarts: number[], offset: number): number {
 /**
  * Run a regex over a repo's source and return matches with context lines + the enclosing
  * symbol. Reads files from disk (raw content is not persisted in SQLite). Default scope is
- * the graph's indexed files; scanAll walks all non-binary text files under the repo root,
- * applying the same path/binary/minified/size filters the indexer uses.
+ * the graph's indexed files; scanAll reads the non-binary text files on disk — under the prefixes when
+ * given, else the files git shows — with the same path/binary/minified/size filters the indexer uses.
  *
  * Matching runs against whole-file content (not line-by-line) so the `s` (dotall) and
  * multi-line patterns behave as written — a pattern spanning a newline matches.
@@ -267,41 +360,37 @@ export async function searchRegexImpl(
 
   // Build the candidate file list as repo-relative POSIX paths + a known language (when available).
   let candidates: { path: string; language: string | null }[];
+  let gitVisibleOnly = false;
   if (opts.scanAll) {
-    // MCP-ISSUE-060: `dot: true`, or node-glob skips every dot-directory. `.claude/` and `.github/`
-    // were unreachable by ANY mode of this tool — including `scanAll`, whose whole purpose is to walk
-    // the non-code text — so "where is CI defined" and "what does the hard-mode rule say" returned
-    // nothing, with no signal that a class of directory had been excluded. The exclusion side of this
-    // same function already passed `dot: true` (see the `pathExclude` minimatch below), so the tool
-    // could exclude dotfiles it could never include. `.git/**` stays out via INDEX_IGNORE_GLOBS.
-    // MCP-ISSUE-121: the async walk — glob.sync held the server thread for the whole tree.
-    const globbed = await glob("**/*", {
-      cwd: repoPath,
-      nodir: true,
-      dot: true,
-      windowsPathsNoEscape: true,
-      ignore: INDEX_IGNORE_GLOBS
-    });
-    // Apply the indexer's broader directory exclusions (bin, obj, out, .vs, …) that the glob
-    // ignore list alone doesn't cover, so scanAll doesn't dredge compiled/tooling artifacts.
-    candidates = globbed
-      .map((p) => normalizeRelativePath(p))
-      // MCP-ISSUE-060 follow-up: scanAll reads from DISK, not from the index, so "the indexer skips
-      // it" is not protection here. A credentials file must not be greppable on request.
-      .filter((p) => !isExcludedByPath(p) && !isSecretBearingFile(p.split("/").pop() ?? p))
-      .map((p) => ({ path: p, language: null }));
+    // MCP-ISSUE-141: named folders are walked, git-ignored or not; the whole repo is git's own list. Without an
+    // answer from git (or an empty one: a folder its parent repo ignores) the whole tree is walked.
+    // An empty prefix (`./`) beside a real one keeps the walk, so an ignored folder named there is still searched.
+    const visible = prefixes.every((p) => p === "") ? await listGitVisibleFilesAsync(repoPath) : null;
+    gitVisibleOnly = visible !== null && visible.length > 0;
+    const paths = visible !== null && visible.length > 0 ? await withoutLinkedFolders(repoPath, visible) : await walkFiles(repoPath, prefixes);
+    candidates = paths.map((p) => ({ path: p, language: null }));
   } else {
     candidates = store.listIndexedFiles(repoId).map((f) => ({ path: normalizeRelativePath(f.path), language: f.language }));
   }
 
-  const selected = candidates
+  const inScope = (f: { path: string; language: string | null }): boolean => {
     // Cheap filters (string compare / equality / regex) run before the costlier minimatch
     // glob match, so the exclude globs only evaluate files that survived the rest.
-    .filter((f) => (prefixes.length ? prefixes.some((p) => f.path.toLowerCase().startsWith(p)) : true))
-    .filter((f) => (opts.language ? f.language === opts.language : true))
-    .filter((f) => (opts.excludeTests ? !isTestPath(f.path) : true))
-    .filter((f) => (excludeGlobs.length ? !excludeGlobs.some((g) => minimatch(f.path, g, { nocase: true, dot: true })) : true))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    if (prefixes.length && !prefixes.some((p) => f.path.toLowerCase().startsWith(p))) return false;
+    if (opts.language && f.language !== opts.language) return false;
+    if (opts.excludeTests && isTestPath(f.path)) return false;
+    // scanAll reads from DISK, so the indexer's exclusions (bin, obj, .vs, lock files, …) are applied here, and
+    // (MCP-ISSUE-060) a credentials file must not be greppable on request.
+    if (opts.scanAll && (isIgnoredByIndexWalk(f.path) || isExcludedByPath(f.path) || isSecretBearingFile(f.path.split("/").pop() ?? f.path))) return false;
+    return !excludeGlobs.some((g) => minimatch(f.path, g, { nocase: true, dot: true }));
+  };
+  let lastYield = performance.now();
+  const scoped: typeof candidates = [];
+  for (const f of candidates) {
+    if (inScope(f)) scoped.push(f);
+    lastYield = await yieldIfDue(lastYield);
+  }
+  const selected = await sortByPath(scoped);
   const afterPath = opts.afterPath ? normalizeRelativePath(opts.afterPath) : null;
   // Applies to the first in-scope file with or without afterPath: a cut in the FIRST file has no path before it.
   const skipFirstFile = Math.max(0, Math.floor(opts.skipMatches ?? 0));
@@ -332,7 +421,6 @@ export async function searchRegexImpl(
   // A caller-supplied cap applies to every file; otherwise markdown has its own, as in the indexer.
   const capFor = (p: string): number => opts.maxFileSizeBytes ?? (MARKDOWN_FILE.test(p) ? MAX_MARKDOWN_BYTES : maxFileSize);
   const readSelected = readAhead(repoPath, selected, capFor);
-  let lastYield = performance.now();
 
   for (let i = 0; i < selected.length; i++) {
     const file = selected[i];
@@ -477,6 +565,7 @@ export async function searchRegexImpl(
     nextAfterPath,
     nextSkipMatches,
     afterPathRemovedAll: afterPath !== null && eligibleBeforeAfter > 0 && selected.length === 0,
+    gitVisibleOnly,
     perFileCapFiles,
     ...(total !== undefined && { total }),
     ...(totalLowerBound !== undefined && { totalLowerBound })
