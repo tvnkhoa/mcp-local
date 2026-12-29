@@ -1,7 +1,7 @@
 ## MCP-ISSUE-140 — two intermittent CI timing reds: a padded search ~2 s after a run lands, and a 4.3 s server-thread block
 
 - **Status:** OPEN 2026-12-29 (row 1, branch `wt/ci-timing`). Neither cause is proven. This change only adds measurement;
-  no assertion, bound or product code changed. The next CI runs should show what the slow samples waited for.
+  no assertion, bound or product code changed. Three CI runs with it were green (*Branch CI runs*, below).
 - **Scenario:** CI 52277904565 on ec87cec, attempt 1 (28 Dec), a slow runner (suite 902.8 s; attempt 2 on the same SHA was
   green in 787.9 s). The commit changed only `scripts/lib/heavyLock*` and one doc.
   - `test:freshness-worker` (a): 15 `small` searches took 50-77 ms, the last **2049 ms** (bound 1000).
@@ -33,7 +33,7 @@ What local runs show:
   could have waited as on CI; the window had already closed. What stalled the disk is unknown.
 - On an overloaded machine a `small` search took 2725 ms with NO padding scan, so a slow one is not always the padding.
 
-### (b) d2: the server thread is held for seconds (OPEN, cause unknown; git process creation is one candidate)
+### (b) d2: the server thread is held for seconds (OPEN, cause unknown; the four printed CI ticks were mostly one SQL select)
 
 - Node's `execFile` waits for the result asynchronously but creates the process synchronously, and the freshness gate starts
   `git` that way (`gitHelpers.ts`). Two local traces of `test:index-lock-contention` (200-file fixture, busy machine) looked
@@ -62,6 +62,45 @@ What local runs show:
   - Reported by other sessions, no saved output: a file search at about 12:08-12:10, TiWorker from 12:08:17, VSSVC from
     12:08:31.
 
+### Branch CI runs with the observer (29 Dec, 034332b, all green)
+
+GitHub runs 52458076614, 52460382321 and 52462826623. `@+` of a late tick is its end; `@+` of a probe call is its start.
+
+`test:index-lock-contention`, late ticks on server A's main thread:
+
+| Run | Late ticks > 100 ms | Printed tick | Longest sync call in it | Bound |
+|---|---|---|---|---|
+| 1 | 1 | 352 ms @+6571 | 354 ms, `repositories` row (`getRepository`) | 1793 ms |
+| 2 | 6, two printed | 1252 ms @+8525 | 1154 ms of 1271, `index_runs` (`listRecentWorkRuns`) | 2294 ms |
+| 2 | | 617 ms @+5661 | 615 ms, a `symbols` select (its cut-off text fits several queries) | |
+| 3 | 1 | 379 ms @+6199 | 370 ms, `repositories` row (`getRepository`) | 2099 ms |
+
+`test:freshness-worker`:
+
+| Run | Slowest `small` search | Its padding scan | Run landed | Checkpoint |
+|---|---|---|---|---|
+| 1 | 102 ms @+3875 | lane queue 1 + scan 13 | @+3870 | 2302 ms @+3869 |
+| 2 | 112 ms @+3363 | none | @+4308 | none recorded |
+| 3 | 213 ms @+4219 | lane queue 0 + scan 135 | @+4139 | 4259 ms @+4139 |
+
+Shown:
+- (b) One synchronous SQL select accounts for nearly all of each of the four printed ticks. A git spawn was not the longest
+  call in any of them, and the probe's own git spawns took at most 9 ms.
+- (a) In runs 1 and 3 the slowest search ran during a checkpoint of 2.3 s and 4.3 s and still took 102 and 213 ms. So a
+  checkpoint of seconds does not by itself make a search wait out its budget.
+
+Still not known:
+- **Why these selects stall.** Two read one `repositories` row and one reads `index_runs` rows of one repo with a limit; the `symbols` query is
+  not identified, so its size is not known. A slow disk is possible, not shown. For it: in run 2 the probe's slowest write +
+  fsync (965 ms @+7157) overlaps the 1252 ms tick. Against it: the slowest one of run 1 (575 ms @+9398) and of run 3 (2014 ms
+  @+10631) came after that run's only late tick had ended, so a slow fsync did not always stall the server. The log prints
+  only the slowest per run.
+- **Whether the 4309 ms block had the same cause.** That run had no observer, and no branch run had a block that long.
+- What held the other four late ticks of run 2: only the two worst are printed.
+- What made the 2049 and 2082 ms searches slow: in the branch runs no `small` search of
+  `test:freshness-worker` took more than 213 ms. (Run 2 of `test:index-lock-contention` had searches of 1888 ms, `big`, and
+  620 ms, `small`, in its two printed ticks.)
+
 ### What was added (prints only)
 
 - `_lagSampler.mjs`, `LAG_SAMPLER_OBSERVE=1` (both harnesses set it; `LAG_SAMPLER_OBSERVE=0` turns it off): each KNN
@@ -79,7 +118,7 @@ What local runs show:
   - (b) the longest sync call is named; compare `all … ms` with the block.
   - Slow probe values at the same time mean that the disk or process creation was slow outside the server too. The probe
     also feels load that the server causes, so they do not clear the server.
-- **Does the observer cause reds?** Not settled. All `test:freshness-worker` runs of 29 Dec, intended reds left out:
+- **Does the observer cause reds?** Not settled. All local `test:freshness-worker` runs of 29 Dec, intended reds left out:
 
   | Observer | Green | Unexpected red |
   |---|---|---|
@@ -87,10 +126,10 @@ What local runs show:
   | off | 4: slot run 1, and 3 of the six on/off runs | 0 |
   | harness unmodified | 2 on a loaded machine, one with a scratch trace | 0 |
 
-  So every unexpected red had the observer ON. The six runs in the order on, off, off, on, on, off were green both ways.
+  So every unexpected local red had the observer ON. The six runs in the order on, off, off, on, on, off were green both ways.
   Load (the 4 early runs) or a disk stall (run 8) is likelier than the observer, but that is an inference.
   `test:index-lock-contention` was green both ways: longest late tick 102 ms on, 120 ms off (before the probe was last changed).
-  Main's CI runs have no observer, so they are the comparison for this branch's CI runs.
+  The three branch CI runs had it ON and were green in both harnesses. Main's CI runs up to ec87cec had no observer.
 
 - **Workaround used:** rerun of the failed CI attempt.
 - **Enhancement proposal:** decide after CI data: move the checkpoint away from the first searches after a landing, start
